@@ -219,14 +219,17 @@ function rpeForPlanned(sport, name) {
   const s = normalizeSportKey(sport);
   const n = String(name || '').toLowerCase();
   const cfg = sessionLoad.forecastRpe;
+  // Mots-clés (insensibles à la casse, premier trouvé dans l'ordre du fichier), sinon RPE par défaut du sport.
+  const pick = (sportCfg) => {
+    const list = (sportCfg && Array.isArray(sportCfg.keywordRpe)) ? sportCfg.keywordRpe : [];
+    const match = list.find((entry) => entry.keywords.some((k) => n.includes(String(k).toLowerCase())));
+    return match ? match.rpe : sportCfg.default;
+  };
 
-  if (FORECAST_RUN_TYPES.has(s)) {
-    const match = cfg.run.keywordRpe.find((entry) => entry.keywords.some((k) => n.includes(k)));
-    return match ? match.rpe : cfg.run.default;
-  }
-  if (FORECAST_BIKE_TYPES.has(s)) return cfg.bike.default;
-  if (FORECAST_WEIGH_TYPES.has(s)) return cfg.weightTraining.default;
-  return cfg.other.default;
+  if (FORECAST_RUN_TYPES.has(s)) return pick(cfg.run);
+  if (FORECAST_BIKE_TYPES.has(s)) return pick(cfg.bike);
+  if (FORECAST_WEIGH_TYPES.has(s)) return pick(cfg.weightTraining);
+  return pick(cfg.other);
 }
 
 /** RPE effectif d'une séance planifiée : privilégie icu_rpe si déjà renseigné sur l'événement

@@ -1,10 +1,8 @@
 'use strict';
 
-const { fetchIntervalsEvents, fetchCalendarEvents, fetchWellness, fetchAthleteProfile } = require('./intervalsApi');
+const { fetchIntervalsEvents, fetchCalendarEvents, fetchWellness, fetchAthleteProfile, fetchActivityStreams } = require('./intervalsApi');
 const {
   prepareActivities,
-  dailyLoad,
-  dailyLoadBySport,
   calculateLoadMetrics,
   calculateForecastAcwr,
   effectiveRpeForPlanned,
@@ -48,6 +46,7 @@ function buildForecast(rawFutureEvents) {
     raceEvents: [],
     planRunWeekly: new Map(),
     planBikeWeekly: new Map(),
+    planBikeKjWeekly: new Map(),
     debugRaw: [],
   };
   if (!rawFutureEvents || !rawFutureEvents.length) return empty;
@@ -90,6 +89,14 @@ function buildForecast(rawFutureEvents) {
   const bikeRows = allWorkouts.filter((w) => BIKE_TYPES.has(w.sport_key));
   const bikeByWeek = groupSum(bikeRows, (w) => w.week, (w) => w.moving_time);
   for (const [week, secs] of bikeByWeek) planBikeWeekly.set(week, secs / 3600);
+  // Énergie planifiée (kJ) : `joules` calculé par Intervals.icu sur la séance, sinon puissance
+  // moyenne prévue du workout_doc × durée.
+  const plannedKj = (w) => {
+    if (NUM(w.joules, 0) > 0) return NUM(w.joules, 0) / 1000;
+    const doc = w.workout_doc || {};
+    return (NUM(doc.average_watts, 0) * NUM(doc.duration, w.moving_time)) / 1000;
+  };
+  const planBikeKjWeekly = groupSum(bikeRows, (w) => w.week, plannedKj);
 
   // Exclure les séances déjà liées à une activité réelle (paired_activity_id présent = réalisée ;
   // Intervals.icu n'expose PAS de champ `activity_id` sur les événements calendrier) : sert au
@@ -151,7 +158,7 @@ function buildForecast(rawFutureEvents) {
     .map((r) => ({ date: r.date, name: r.name || '' }))
     .sort((a, b) => compareIso(a.date, b.date));
 
-  return { forecastDaily, totalPlannedDaily, raceEvents, planRunWeekly, planBikeWeekly, planRaceWeekly, notes, debugRaw };
+  return { forecastDaily, totalPlannedDaily, raceEvents, planRunWeekly, planBikeWeekly, planBikeKjWeekly, planRaceWeekly, notes, debugRaw };
 }
 
 /**
@@ -239,36 +246,62 @@ function buildCurrentWeekSessions(rawFutureEvents, df) {
   return { weekStart, weekEnd, today, sessions, totals };
 }
 
-/** Foster 7 jours "planifié" : prolonge la courbe réelle avec la charge future planifiée. */
-function buildPlanRoll(activities, forecastDaily) {
-  const today = todayIso();
-  const planFuture = forecastDaily.filter((d) => compareIso(d.date, today) > 0);
-  if (!planFuture.length) return [];
+const ACUTE_DAYS = 7;
+const CHRONIC_DAYS = 28;
 
-  const pastDaily = dailyLoad(activities);
-  if (!pastDaily.length) return [];
+/**
+ * ACWR journalier glissant : charge des 7 derniers jours (J-6..J) / moyenne hebdomadaire des 28
+ * jours précédents (J-34..J-7, fenêtre découplée comme l'ACWR hebdo). Deux séries :
+ *  - réelle : activités enregistrées jusqu'à aujourd'hui inclus ;
+ *  - projetée : réel + charge planifiée restante (aujourd'hui inclus) jusqu'à la dernière séance
+ *    planifiée, pour anticiper précisément pics de charge et affûtages.
+ */
+function buildDailyAcwr(activities, futureDaily, today, displayStart) {
+  const realByDate = groupSum(activities.filter((a) => a.date && compareIso(a.date, today) <= 0), (a) => a.date, (a) => a.foster_load);
+  const planByDate = groupSum(futureDaily, (d) => d.date, (d) => d.foster_load);
+  const empty = { dates: [], real: [], projected: [], load: [], plannedLoad: [], acute: [], chronic: [], today: null };
+  if (!realByDate.size) return empty;
 
-  const pastByDate = new Map(pastDaily.map((d) => [d.date, d.foster_load]));
-  const planByDate = new Map(planFuture.map((d) => [d.date, d.foster_load]));
+  const firstDate = [...realByDate.keys()].reduce((a, b) => (compareIso(a, b) < 0 ? a : b));
+  const lastPlan = [...planByDate.keys()].reduce((a, b) => (compareIso(a, b) > 0 ? a : b), today);
+  const days = dateRangeIso(firstDate, lastPlan).map((date) => ({
+    date,
+    real: realByDate.get(date) || 0,
+    plan: planByDate.get(date) || 0,
+  }));
 
-  const allDatesSrc = [...pastByDate.keys(), ...planByDate.keys()];
-  const minDate = allDatesSrc.reduce((a, b) => (compareIso(a, b) < 0 ? a : b));
-  const maxDate = allDatesSrc.reduce((a, b) => (compareIso(a, b) > 0 ? a : b));
+  const windowSum = (arr, end, len) => {
+    let s = 0;
+    for (let j = Math.max(0, end - len + 1); j <= end; j++) s += arr[j];
+    return s;
+  };
+  const realLoads = days.map((d) => d.real);
+  const projLoads = days.map((d) => d.real + d.plan);
+  const ratio = (loads, i) => {
+    if (i < ACUTE_DAYS + CHRONIC_DAYS - 1) return { acute: windowSum(loads, i, ACUTE_DAYS), chronic: null, acwr: null };
+    const acute = windowSum(loads, i, ACUTE_DAYS);
+    const chronic = windowSum(loads, i - ACUTE_DAYS, CHRONIC_DAYS) / (CHRONIC_DAYS / 7);
+    return { acute, chronic, acwr: chronic > 0 ? acute / chronic : null };
+  };
 
-  const combined = dateRangeIso(minDate, maxDate).map((date) => {
-    const isFuture = compareIso(date, today) > 0;
-    const foster_load = isFuture ? planByDate.get(date) || 0 : pastByDate.get(date) || 0;
-    return { date, foster_load };
+  const out = empty;
+  days.forEach((d, i) => {
+    if (compareIso(d.date, displayStart) < 0) return;
+    const cmp = compareIso(d.date, today);
+    const r = cmp <= 0 ? ratio(realLoads, i) : null;
+    const p = cmp >= 0 ? ratio(projLoads, i) : null;
+    out.dates.push(d.date);
+    out.real.push(r ? r.acwr : null);
+    out.projected.push(p ? p.acwr : null);
+    out.load.push(d.real);
+    out.plannedLoad.push(d.plan);
+    out.acute.push((p || r).acute);
+    out.chronic.push((p || r).chronic);
+    if (d.date === today) {
+      out.today = { date: today, acwr: r.acwr, acute: r.acute, chronic: r.chronic, projectedAcwr: p.acwr, projectedAcute: p.acute };
+    }
   });
-
-  for (let i = 0; i < combined.length; i++) {
-    const start = Math.max(0, i - 6);
-    let sum = 0;
-    for (let j = start; j <= i; j++) sum += combined[j].foster_load;
-    combined[i].load_7d = sum;
-  }
-
-  return combined.filter((d) => compareIso(d.date, today) > 0).map((d) => ({ date: d.date, load_7d: d.load_7d }));
+  return out;
 }
 
 function weeklySportAgg(rows, periodStart, periodEnd) {
@@ -430,32 +463,53 @@ function buildPlannedTrimpByWeek(rawFutureEvents, realActivities, realActivityDa
 
 // ------------------------------------------------------------
 // Temps hebdomadaire dans les zones FC, ventilé par sport (filtrable côté client)
-// Modèle simplifié à 3 paliers (regroupement des 7 zones Intervals.icu par numéro de zone) :
-// Z1 seule, Z2+Z3, Z4/5/6/7 — plus lisible qu'un empilement à 7 zones.
+// Modèle simplifié à 4 paliers (regroupement des 7 zones Intervals.icu par numéro de zone) :
+// Z1 · Z2+Z3 (zone grise) · Z4 · Z5/6/7 — plus lisible qu'un empilement à 7 zones.
 // ------------------------------------------------------------
-const HR_ZONE_GROUP_IDS = ['Z1', 'Z2-Z3', 'Z4-Z7'];
+const HR_ZONE_GROUP_IDS = ['Z1', 'Z2-Z3', 'Z4', 'Z5-Z7'];
+
+function zoneNumber(id) {
+  return parseInt(String(id).replace(/\D/g, ''), 10);
+}
 
 function hrZoneGroupIndex(id) {
-  const n = parseInt(String(id).replace(/\D/g, ''), 10);
+  const n = zoneNumber(id);
   if (n === 1) return 0;
   if (n === 2 || n === 3) return 1;
-  if (n >= 4) return 2;
+  if (n === 4) return 2;
+  if (n >= 5) return 3;
   return null; // ids non numériques (ex: 'SS') hors modèle FC
 }
 
-function buildHrZoneChart(f, canonicalWeeks) {
+/** Repli puissance (pas de %FTP configuré) : numéro de zone Coggan -> 4 paliers
+ * EF (Z1-Z2) / zone grise (Z3) / seuil (Z4) / VO2 (Z5+). */
+function powerFallbackIndex(id) {
+  const n = zoneNumber(id);
+  if (n === 1 || n === 2) return 0;
+  if (n === 3) return 1;
+  if (n === 4) return 2;
+  if (n >= 5) return 3;
+  return null;
+}
+
+function buildHrZoneChart(f, canonicalWeeks, plannedCtx, profile) {
+  const planned = plannedCtx ? buildPlannedHrRows(plannedCtx.futureRaw, profile, plannedCtx.today, plannedCtx.realActivityDates) : null;
   const zoneField = 'icu_hr_zone_times';
   const rows = f.filter((a) => a.date && Array.isArray(a[zoneField]) && a[zoneField].length);
-  if (!rows.length) return { weeks: canonicalWeeks, zoneIds: [], zoneBounds: null, sports: [], rows: [] };
+  if (!rows.length) {
+    return planned && planned.rows.length
+      ? { weeks: canonicalWeeks, zoneIds: HR_ZONE_GROUP_IDS, zoneBounds: null, sports: [], rows: [], planned }
+      : { weeks: canonicalWeeks, zoneIds: [], zoneBounds: null, sports: [], rows: [], planned };
+  }
 
-  const byKey = new Map(); // `${week}\u0000${sport}` -> minutes[3] (Z1 / Z2-Z3 / Z4-Z7)
+  const byKey = new Map(); // `${week}\u0000${sport}` -> minutes[4] (Z1 / Z2-Z3 / Z4 / Z5-Z7)
   const sportsSeen = new Set();
   for (const a of rows) {
     const week = weekStartMonday(a.date);
     const sport = sportLabelFor(a.type);
     sportsSeen.add(sport);
     const key = `${week}\u0000${sport}`;
-    const arr = byKey.get(key) || [0, 0, 0];
+    const arr = byKey.get(key) || [0, 0, 0, 0];
     for (const z of normalizeZoneTimes(a[zoneField])) {
       const gi = hrZoneGroupIndex(z.id);
       if (gi != null) arr[gi] += z.secs / 60;
@@ -463,13 +517,13 @@ function buildHrZoneChart(f, canonicalWeeks) {
     byKey.set(key, arr);
   }
 
-  // Bornes (bpm) des 3 paliers : haut de Z1, haut de Z3, haut de Z7 — depuis l'activité la plus
-  // récente qui expose ses 7 zones FC.
+  // Bornes (bpm) des 4 paliers : haut de Z1, haut de Z3, haut de Z4, haut de Z7 — depuis l'activité
+  // la plus récente qui expose ses 7 zones FC.
   let zoneBounds = null;
   for (let i = rows.length - 1; i >= 0; i--) {
     const b = rows[i].icu_hr_zones;
     if (Array.isArray(b) && b.length >= 7) {
-      zoneBounds = [b[0], b[2], b[6]];
+      zoneBounds = [b[0], b[2], b[3], b[6]];
       break;
     }
   }
@@ -486,78 +540,575 @@ function buildHrZoneChart(f, canonicalWeeks) {
     zoneBounds,
     sports: [...sportsSeen].sort(),
     rows: outRows,
+    planned, // projection des séances planifiées (tous sports)
   };
 }
 
 // ------------------------------------------------------------
-// Temps hebdomadaire dans les zones de puissance — Vélo uniquement (icu_zone_times, mesuré).
-// Modèle simplifié à 3 paliers en %FTP : < 75%, 75-100%, > 100%.
+// Temps hebdomadaire dans les zones de puissance — Vélo OU CAP (route + trail), icu_zone_times mesuré.
+// Modèle à 4 paliers en %FTP, mêmes noms que les zones d'allure CAP (pour le graphique combiné) :
+// EF < 75% · Zone grise 75-90% · Sub-seuil 90-100% · VO2 > 100%. La FTP utilisée est celle figée
+// sur chaque activité (FTP vélo pour le vélo, FTP course pour la CAP).
 // ------------------------------------------------------------
-const POWER_ZONE_GROUP_IDS = ['< 75% FTP', '75-100% FTP', '> 100% FTP'];
+const POWER_ZONE_GROUP_IDS = ['EF', 'Zone grise', 'Sub-seuil', 'VO2'];
+const POWER_BUCKET_BOUNDS = [75, 90, 100];
 
-/** Répartit les secondes d'une zone Coggan [lowPct, highPct[ (en %FTP) entre nos 3 paliers
- * <75/75-100/>100%, au prorata du recouvrement — approximation qui suppose le temps réparti
- * uniformément dans la zone d'origine (on n'a que le total par zone, pas la série watts brute). */
-function splitSecsByFtpBucket(lowPct, highPct, secs) {
-  const span = highPct - lowPct;
-  if (!(span > 0) || !(secs > 0)) return [0, 0, 0];
-  const ov1 = Math.max(0, Math.min(highPct, 75) - lowPct);
-  const ov2 = Math.max(0, Math.min(highPct, 100) - Math.max(lowPct, 75));
-  const ov3 = Math.max(0, highPct - Math.max(lowPct, 100));
-  return [(secs * ov1) / span, (secs * ov2) / span, (secs * ov3) / span];
+/** Répartit les secondes d'une zone [lowPct, highPct[ (en % d'une référence : FTP, vitesse seuil…)
+ * entre des paliers délimités par `bounds` (ex: [75, 100] -> 3 paliers), au prorata du recouvrement —
+ * approximation qui suppose le temps réparti uniformément dans la zone d'origine (on n'a que le total
+ * par zone, pas la série brute). Une borne haute "ouverte" (999 côté Intervals.icu) est ramenée à
+ * lowPct + 50 pour ne pas diluer artificiellement le temps. */
+function splitSecsByBuckets(lowPct, highPct, secs, bounds) {
+  const out = new Array(bounds.length + 1).fill(0);
+  if (!(secs > 0)) return out;
+  const hi = highPct >= 300 ? Math.max(lowPct + 50, (bounds[bounds.length - 1] || 0) + 1) : highPct;
+  const span = hi - lowPct;
+  if (!(span > 0)) return out;
+  const edges = [-Infinity, ...bounds, Infinity];
+  for (let b = 0; b < out.length; b++) {
+    const ov = Math.max(0, Math.min(hi, edges[b + 1]) - Math.max(lowPct, edges[b]));
+    out[b] = (secs * ov) / span;
+  }
+  return out;
 }
 
-function buildPowerZoneChart(f, canonicalWeeks, profile) {
-  const rideSettings =
-    profile && Array.isArray(profile.sportSettings) ? profile.sportSettings.find((s) => Array.isArray(s.types) && s.types.includes('Ride')) : null;
-  const ftp = rideSettings && rideSettings.ftp > 0 ? rideSettings.ftp : null;
-  const pctBounds = rideSettings && Array.isArray(rideSettings.power_zones) ? rideSettings.power_zones : null;
+/** Réglages de sport Intervals.icu applicables à un type d'activité (ex: 'TrailRun' -> réglage Run). */
+function sportSettingsFor(profile, type) {
+  const list = profile && Array.isArray(profile.sportSettings) ? profile.sportSettings : [];
+  return list.find((s) => Array.isArray(s.types) && s.types.includes(type)) || null;
+}
 
-  const zoneField = 'icu_zone_times';
-  const rideRows = f.filter((a) => a.date && BIKE_TYPES.has(normalizeSportKey(a.type)) && Array.isArray(a[zoneField]) && a[zoneField].length);
-  if (!rideRows.length) return { weeks: canonicalWeeks, zoneIds: [], wattBounds: null, sports: [], rows: [] };
+/** Libellé de sous-sport pour les filtres CAP : Route / Trail. */
+function runSubSportLabel(type) {
+  const key = normalizeSportKey(type);
+  return key.includes('trail') ? 'Trail' : 'Route';
+}
 
-  const byKey = new Map(); // `${week}\u0000${sport}` -> minutes[3] (<75% / 75-100% / >100% FTP)
+function aggregateWeeklyBuckets(rows, nBuckets, labelFn, secsFn) {
+  const byKey = new Map(); // `${week}\u0000${sport}` -> minutes[n]
   const sportsSeen = new Set();
-
-  for (const a of rideRows) {
+  for (const a of rows) {
+    const buckets = secsFn(a);
+    if (!buckets) continue;
     const week = weekStartMonday(a.date);
-    const sport = sportLabelFor(a.type);
+    const sport = labelFn(a.type);
     sportsSeen.add(sport);
     const key = `${week}\u0000${sport}`;
-    const arr = byKey.get(key) || [0, 0, 0];
-    normalizeZoneTimes(a[zoneField]).forEach((z, i) => {
-      if (z.id === 'SS') return; // sweet-spot, hors modèle Coggan à 7 paliers, ignorée
-      if (pctBounds && pctBounds[i] != null) {
-        const lowPct = i === 0 ? 0 : pctBounds[i - 1];
-        const [s1, s2, s3] = splitSecsByFtpBucket(lowPct, pctBounds[i], z.secs);
-        arr[0] += s1 / 60;
-        arr[1] += s2 / 60;
-        arr[2] += s3 / 60;
-      } else {
-        // Pas de %FTP configuré côté athlète : repli grossier par numéro de zone Coggan.
-        const gi = hrZoneGroupIndex(z.id);
-        if (gi != null) arr[gi] += z.secs / 60;
-      }
-    });
+    const arr = byKey.get(key) || new Array(nBuckets).fill(0);
+    buckets.forEach((s, i) => (arr[i] += s / 60));
     byKey.set(key, arr);
   }
-
-  const wattBounds = ftp ? [Math.round(ftp * 0.75), Math.round(ftp), Math.round(ftp)] : null;
-
   const outRows = [];
   for (const [key, minutes] of byKey) {
     const [week, sport] = key.split('\u0000');
     outRows.push({ week, sport, minutes: minutes.map((m) => Math.round(m)) });
   }
+  return { sports: [...sportsSeen].sort(), rows: outRows };
+}
+
+/**
+ * Chronologie des valeurs de référence (FTP, allure seuil…) réellement utilisées, activité par
+ * activité : liste des valeurs distinctes par semaine (pour l'infobulle) et dates de changement
+ * (pour les repères verticaux). `refFn` renvoie la valeur déjà arrondie (ex: W entiers, s/km entières).
+ */
+function referenceTimeline(rows, refFn) {
+  const byWeek = {};
+  const changes = [];
+  let prev = null;
+  const sorted = rows
+    .map((a) => ({ date: a.date, ref: refFn(a) }))
+    .filter((r) => r.date && r.ref != null)
+    .sort((x, y) => compareIso(x.date, y.date));
+  for (const r of sorted) {
+    const week = weekStartMonday(r.date);
+    const list = byWeek[week] || (byWeek[week] = []);
+    if (!list.includes(r.ref)) list.push(r.ref);
+    if (prev != null && r.ref !== prev) changes.push({ date: r.date, from: prev, to: r.ref });
+    prev = r.ref;
+  }
+  return { byWeek, changes, current: prev };
+}
+
+function buildPowerZoneChartFor(f, canonicalWeeks, profile, typesSet, refType, labelFn) {
+  const zoneField = 'icu_zone_times';
+  const rows = f.filter((a) => a.date && typesSet.has(normalizeSportKey(a.type)) && Array.isArray(a[zoneField]) && a[zoneField].length);
+  const refSettings = sportSettingsFor(profile, refType);
+  if (!rows.length) return { weeks: canonicalWeeks, zoneIds: [], sports: [], rows: [], refs: null };
+
+  const agg = aggregateWeeklyBuckets(rows, 4, labelFn, (a) => {
+    const settings = sportSettingsFor(profile, a.type) || refSettings;
+    // Bornes %FTP propres à l'activité si Intervals.icu les expose, sinon celles du profil.
+    const pctBounds = Array.isArray(a.icu_power_zones) && a.icu_power_zones.length
+      ? a.icu_power_zones
+      : settings && Array.isArray(settings.power_zones) ? settings.power_zones : null;
+    const acc = [0, 0, 0, 0];
+    normalizeZoneTimes(a[zoneField]).forEach((z, i) => {
+      if (z.id === 'SS') return; // sweet-spot, hors modèle Coggan à 7 paliers, ignorée
+      if (pctBounds && pctBounds[i] != null) {
+        const lowPct = i === 0 ? 0 : pctBounds[i - 1];
+        splitSecsByBuckets(lowPct, pctBounds[i], z.secs, POWER_BUCKET_BOUNDS).forEach((s, b) => (acc[b] += s));
+      } else {
+        // Pas de %FTP configuré côté athlète : repli grossier par numéro de zone Coggan.
+        const gi = powerFallbackIndex(z.id);
+        if (gi != null) acc[gi] += z.secs;
+      }
+    });
+    return acc;
+  });
+
+  // FTP figée par Intervals.icu sur chaque activité au moment de son analyse (icu_ftp) : c'est elle
+  // qui a servi au calcul de icu_zone_times, donc les semaines avant un test restent sur l'ancienne
+  // FTP. Repli sur la FTP du réglage de sport si l'activité ne l'expose pas.
+  const refs = referenceTimeline(rows, (a) => {
+    if (a.icu_ftp > 0) return Math.round(a.icu_ftp);
+    const settings = sportSettingsFor(profile, a.type) || refSettings;
+    return settings && settings.ftp > 0 ? Math.round(settings.ftp) : null;
+  });
 
   return {
     weeks: canonicalWeeks,
     zoneIds: POWER_ZONE_GROUP_IDS,
-    wattBounds,
-    sports: [...sportsSeen].sort(),
-    rows: outRows,
+    pctBounds: POWER_BUCKET_BOUNDS,
+    sports: agg.sports,
+    rows: agg.rows,
+    refs, // { byWeek: {semaine: [W…]}, changes: [{date, from, to}], current }
   };
+}
+
+function buildPowerZoneChart(f, canonicalWeeks, profile, plannedCtx) {
+  const bike = buildPowerZoneChartFor(f, canonicalWeeks, profile, BIKE_TYPES, 'Ride', sportLabelFor);
+  if (plannedCtx) {
+    bike.planned = buildPlannedPowerRows(plannedCtx.futureRaw, profile, plannedCtx.today, plannedCtx.realActivityDates);
+    if (!bike.zoneIds.length && bike.planned.rows.length) {
+      bike.zoneIds = POWER_ZONE_GROUP_IDS; // pas d'historique mais du planifié
+      bike.pctBounds = POWER_BUCKET_BOUNDS;
+    }
+  }
+  return {
+    bike,
+    run: buildPowerZoneChartFor(f, canonicalWeeks, profile, RUN_TRAIL, 'Run', runSubSportLabel),
+  };
+}
+
+// ------------------------------------------------------------
+// Temps hebdomadaire dans les zones d'allure — CAP uniquement (route + trail).
+// 4 zones en % de la vitesse au seuil (threshold_pace Intervals.icu, en m/s) :
+//   EF ≤ 75% · Zone grise 75-90% · Sub-seuil 90-101% (101% inclus) · VO2 > 101%.
+// Bornes hautes INCLUSES (une cible à 101% reste au seuil) : voir les comparaisons strictes "> borne".
+// ------------------------------------------------------------
+const PACE_ZONE_GROUP_IDS = ['EF', 'Zone grise', 'Sub-seuil', 'VO2'];
+const PACE_BUCKET_BOUNDS = [75, 90, 101];
+const DEFAULT_PACE_ZONES = [77.5, 87.7, 94.3, 100, 103.4, 111.5, 999]; // défaut Intervals.icu
+
+// Toutes les sorties sont classées SECONDE PAR SECONDE dans nos 4 zones à partir des flux bruts
+// (velocity_smooth = allure réelle). Les pace_zone_times d'Intervals.icu (7 zones)
+// ne servent plus qu'en secours (flux indisponible) : leurs bornes ne coïncident pas avec les nôtres et
+// la répartition au prorata d'une zone à cheval faussait le résultat (ex: des répétitions à 94 % du seuil
+// tombant dans la Z3 Intervals 87,7-94,3 % étaient comptées en partie en zone grise).
+// Référence : allure seuil figée par Intervals.icu sur l'activité ; à défaut (sortie antérieure au
+// réglage), la PLUS ANCIENNE allure seuil connue (pas l'actuelle) : une progression ultérieure ne doit
+// pas réécrire le passé.
+const STREAM_ZONE_CACHE = new Map(); // `${apiKey}|${activityId}|${seuil}` -> { at, value }
+const STREAM_ZONE_TTL_MS = 12 * 60 * 60 * 1000;
+const STREAM_FETCH_CONCURRENCY = 2; // l'API Intervals.icu limite le débit (HTTP 429)
+const MIN_MOVING_SPEED = 0.5; // m/s (1,8 km/h) : en dessous, on considère l'athlète à l'arrêt
+const MAX_SAMPLE_GAP_S = 10; // trou d'enregistrement (pause auto) : non compté
+
+function secsByPctBuckets(time, speed, thresholdSpeed, bounds) {
+  const out = new Array(bounds.length + 1).fill(0);
+  if (!Array.isArray(time) || !Array.isArray(speed)) return null;
+  const n = Math.min(time.length, speed.length);
+  for (let i = 1; i < n; i++) {
+    const dt = time[i] - time[i - 1];
+    const v = speed[i];
+    if (!(dt > 0) || dt > MAX_SAMPLE_GAP_S || !(v >= MIN_MOVING_SPEED)) continue;
+    const pct = (v / thresholdSpeed) * 100;
+    let b = 0;
+    while (b < bounds.length && pct > bounds[b]) b++; // borne haute incluse dans la zone
+    out[b] += dt;
+  }
+  return out;
+}
+
+async function streamPaceBuckets(apiKey, activity, thresholdSpeed) {
+  const key = `pace|${apiKey}|${activity.id}|${thresholdSpeed}|${PACE_BUCKET_BOUNDS.join(',')}`;
+  const hit = STREAM_ZONE_CACHE.get(key);
+  if (hit && Date.now() - hit.at < STREAM_ZONE_TTL_MS) return hit.value;
+  let value = null;
+  try {
+    const st = await fetchActivityStreams(apiKey, activity.id, ['time', 'velocity_smooth']);
+    value = secsByPctBuckets(st.time, st.velocity_smooth, thresholdSpeed, PACE_BUCKET_BOUNDS);
+  } catch (e) {
+    return null; // échec ponctuel : ne pas mettre en cache, on réessaiera au prochain chargement
+  }
+  STREAM_ZONE_CACHE.set(key, { at: Date.now(), value });
+  return value;
+}
+
+async function mapWithConcurrency(items, limit, fn) {
+  const results = new Array(items.length);
+  let next = 0;
+  async function worker() {
+    while (next < items.length) {
+      const i = next++;
+      results[i] = await fn(items[i]);
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+  return results;
+}
+
+async function buildPaceZoneChart(f, canonicalWeeks, profile, apiKey, plannedCtx) {
+  const runRows = f.filter((a) => a.date && RUN_TRAIL.has(normalizeSportKey(a.type)) && !a.ignore_pace);
+  const refSettings = sportSettingsFor(profile, 'Run');
+  const currentThreshold = refSettings && refSettings.threshold_pace > 0 ? refSettings.threshold_pace : null;
+
+  // Référence de chaque sortie : allure seuil figée par Intervals.icu sur l'activité ; à défaut (sortie
+  // antérieure au premier réglage), la plus ancienne valeur figée connue, sinon le réglage actuel.
+  const snapshots = runRows.filter((a) => a.threshold_pace > 0).sort((x, y) => compareIso(x.date, y.date));
+  const fallbackThreshold = snapshots.length ? snapshots[0].threshold_pace : currentThreshold;
+  const thresholdFor = (a) => (a.threshold_pace > 0 ? a.threshold_pace : fallbackThreshold);
+
+  // Toutes les sorties avec un flux de vitesse : classement seconde par seconde depuis les flux.
+  const fromStreams = new Map(); // activity.id -> secs[4]
+  if (apiKey && fallbackThreshold) {
+    const withStream = runRows.filter(
+      (a) => a.id != null && thresholdFor(a) > 0 && (!Array.isArray(a.stream_types) || a.stream_types.includes('velocity_smooth'))
+    );
+    const computed = await mapWithConcurrency(withStream, STREAM_FETCH_CONCURRENCY, (a) => streamPaceBuckets(apiKey, a, thresholdFor(a)));
+    withStream.forEach((a, i) => computed[i] && fromStreams.set(a.id, computed[i]));
+  }
+
+  function bucketsFor(field) {
+    return (a) => {
+      const s = fromStreams.get(a.id);
+      if (s) return s;
+      // Secours : zones Intervals.icu redistribuées au prorata dans nos 4 zones.
+      const times = normalizeZoneTimes(a[field]);
+      if (!times.length) return null;
+      const settings = sportSettingsFor(profile, a.type) || refSettings;
+      const pct = Array.isArray(a.pace_zones) && a.pace_zones.length
+        ? a.pace_zones
+        : settings && Array.isArray(settings.pace_zones) && settings.pace_zones.length ? settings.pace_zones : DEFAULT_PACE_ZONES;
+      const acc = [0, 0, 0, 0];
+      times.forEach((z, i) => {
+        if (pct[i] == null) return;
+        const lowPct = i === 0 ? 0 : pct[i - 1];
+        splitSecsByBuckets(lowPct, pct[i], z.secs, PACE_BUCKET_BOUNDS).forEach((s, b) => (acc[b] += s));
+      });
+      return acc;
+    };
+  }
+
+  const make = (field) => {
+    const rows = runRows.filter((a) => (Array.isArray(a[field]) && a[field].length) || fromStreams.has(a.id));
+    const agg = aggregateWeeklyBuckets(rows, 4, runSubSportLabel, bucketsFor(field));
+    // Références en s/km entières (allure au seuil) pour l'infobulle et les repères de changement.
+    const refs = referenceTimeline(rows, (a) => {
+      const v = thresholdFor(a);
+      return v > 0 ? Math.round(1000 / v) : null;
+    });
+    return { sports: agg.sports, rows: agg.rows, refs };
+  };
+
+  const pace = make('pace_zone_times');
+  return {
+    weeks: canonicalWeeks,
+    zoneIds: PACE_ZONE_GROUP_IDS,
+    pctBounds: PACE_BUCKET_BOUNDS,
+    pace, // { sports, rows, refs: { byWeek: {semaine: [s/km…]}, changes, current } }
+    // Sorties antérieures au réglage du seuil, recalculées avec la plus ancienne allure seuil connue.
+    recomputedCount: runRows.filter((a) => !(a.threshold_pace > 0) && fromStreams.has(a.id)).length,
+    // Sorties sans flux exploitable : zones Intervals.icu redistribuées au prorata (approximation).
+    approxCount: runRows.filter((a) => !fromStreams.has(a.id) && normalizeZoneTimes(a.pace_zone_times).length).length,
+    // Projection sur les séances planifiées, d'après les cibles d'allure des séances.
+    planned: plannedCtx ? buildPlannedPaceRows(plannedCtx.futureRaw, profile, plannedCtx.today, plannedCtx.realActivityDates) : null,
+  };
+}
+
+// ------------------------------------------------------------
+// Projection des zones sur les séances PLANIFIÉES (allure CAP, puissance vélo)
+// Source : workout_doc d'Intervals.icu (structure de la séance : étapes, durées, répétitions, cibles).
+// Chaque étape est classée dans un palier d'après le milieu de sa cible, avec les références
+// ACTUELLES (FTP, allure seuil, zones) puisqu'elles s'appliqueront aux séances à venir.
+// ------------------------------------------------------------
+
+/** Déplie les blocs de répétition : [{ step, secs }] (durée multipliée par le nombre de répétitions). */
+function flattenWorkoutSteps(steps, mult = 1, out = []) {
+  for (const s of Array.isArray(steps) ? steps : []) {
+    if (!s) continue;
+    if (Array.isArray(s.steps) && s.steps.length) flattenWorkoutSteps(s.steps, mult * (s.reps > 0 ? s.reps : 1), out);
+    else if (s.duration > 0) out.push({ step: s, secs: s.duration * mult });
+  }
+  return out;
+}
+
+/** Milieu d'une cible : { value } ou { start, end }. */
+function targetMid(t) {
+  if (!t) return null;
+  if (t.value != null && Number.isFinite(Number(t.value))) return Number(t.value);
+  const a = Number(t.start);
+  const b = Number(t.end);
+  if (Number.isFinite(a) && Number.isFinite(b)) return (a + b) / 2;
+  if (Number.isFinite(a)) return a;
+  if (Number.isFinite(b)) return b;
+  return null;
+}
+
+/** Milieu (dans l'unité des bornes) d'une cible exprimée en numéros de zone, ex: "Z1-Z2".
+ * `upper` = bornes hautes des zones (Z1 commence à 0 ; une borne "ouverte" ≥ 300 vaut bas + 10). */
+function zoneTargetMid(t, upper) {
+  if (!t || !Array.isArray(upper) || !upper.length) return null;
+  const z1 = Math.round(Number(t.value != null ? t.value : t.start));
+  const z2 = Math.round(Number(t.value != null ? t.value : t.end != null ? t.end : t.start));
+  if (!(z1 >= 1) || !(z2 >= 1)) return null;
+  const lo = Math.min(z1, z2);
+  const hi = Math.min(Math.max(z1, z2), upper.length);
+  const low = lo <= 1 ? 0 : upper[Math.min(lo, upper.length) - 2];
+  let high = upper[hi - 1];
+  if (!(high > 0) || high >= 300) high = low + 10;
+  return (low + high) / 2;
+}
+
+/** Palier d'une valeur. `upperInclusive` : la borne appartient au palier inférieur (ex: 101% -> seuil). */
+function bucketIndex(value, bounds, upperInclusive = false) {
+  let b = 0;
+  while (b < bounds.length && (upperInclusive ? value > bounds[b] : value >= bounds[b])) b++;
+  return b;
+}
+
+/** Zone FC (1..7) d'une cible FC (%FCmax, %LTHR, zone FC ou bpm), ou null. */
+function hrTargetZone(t, settings) {
+  if (!t || !settings) return null;
+  const zones = Array.isArray(settings.hr_zones) ? settings.hr_zones : null;
+  if (!zones || !zones.length) return null;
+  let bpm = null;
+  if (t.units === 'hr_zone') bpm = zoneTargetMid(t, zones);
+  else if (t.units === '%hr' && settings.max_hr > 0) bpm = (targetMid(t) * settings.max_hr) / 100;
+  else if (t.units === '%lthr' && settings.lthr > 0) bpm = (targetMid(t) * settings.lthr) / 100;
+  else if (t.units === 'bpm' || t.units === 'hr') bpm = targetMid(t);
+  if (!(bpm > 0)) return null;
+  const i = zones.findIndex((z) => bpm <= z);
+  return i === -1 ? zones.length : i + 1;
+}
+
+/** Séances planifiées à venir non encore réalisées (même règle que la projection de charge :
+ * pas de séance liée, pas d'activité réelle déjà enregistrée ce jour-là). */
+function upcomingWorkouts(futureRaw, typesSet, today, realActivityDates) {
+  return (Array.isArray(futureRaw) ? futureRaw : [])
+    .filter((e) => String(e.category || '').toUpperCase() === 'WORKOUT' && e.workout_doc && (!typesSet || typesSet.has(normalizeSportKey(e.type))))
+    .map((e) => ({ ...e, date: dateOnly(e.start_date_local || e.start_date) }))
+    .filter((e) => e.date && compareIso(e.date, today) >= 0 && !e.paired_activity_id && !(realActivityDates && realActivityDates.has(e.date)));
+}
+
+/**
+ * Agrège des séances planifiées en minutes hebdomadaires par palier. `classify(step)` renvoie
+ * { bucket, estimated } (estimated = palier déduit d'une cible FC, faute de cible allure/puissance).
+ */
+function buildPlannedZoneRows(workouts, nBuckets, labelFn, classify) {
+  let totalSecs = 0;
+  let estimatedSecs = 0;
+  const agg = aggregateWeeklyBuckets(workouts, nBuckets, labelFn, (e) => {
+    const acc = new Array(nBuckets).fill(0);
+    for (const { step, secs } of flattenWorkoutSteps(e.workout_doc.steps)) {
+      const { bucket, estimated } = classify(step, e);
+      acc[bucket] += secs;
+      totalSecs += secs;
+      if (estimated) estimatedSecs += secs;
+    }
+    return acc.some((v) => v > 0) ? acc : null;
+  });
+  return {
+    sports: agg.sports,
+    rows: agg.rows,
+    weeks: [...new Set(agg.rows.map((r) => r.week))].sort(compareIso),
+    workouts: workouts.length,
+    hrEstimatedPct: totalSecs > 0 ? Math.round((estimatedSecs / totalSecs) * 100) : 0,
+  };
+}
+
+/** Palier de puissance (0-3) d'une étape d'après sa cible de puissance, ou null si pas de cible. */
+function powerTargetBucket(step, settings) {
+  const p = step.power;
+  if (!p) return null;
+  const ftp = settings && settings.ftp > 0 ? settings.ftp : null;
+  let pct = null;
+  if (p.units === '%ftp') pct = targetMid(p);
+  else if (p.units === 'w' && ftp) pct = (targetMid(p) / ftp) * 100;
+  else if (p.units === 'power_zone') pct = zoneTargetMid(p, settings && settings.power_zones);
+  return pct != null ? bucketIndex(pct, POWER_BUCKET_BOUNDS) : null;
+}
+
+/** Palier d'allure (0-3) d'une étape d'après sa cible d'allure, ou null si pas de cible. */
+function paceTargetBucket(step, settings) {
+  const t = step.pace;
+  if (!t) return null;
+  const threshold = settings && settings.threshold_pace > 0 ? settings.threshold_pace : null;
+  const paceZones = settings && Array.isArray(settings.pace_zones) && settings.pace_zones.length ? settings.pace_zones : DEFAULT_PACE_ZONES;
+  let pct = null;
+  if (t.units === '%pace') pct = targetMid(t);
+  else if (t.units === 'pace_zone') pct = zoneTargetMid(t, paceZones);
+  else if (t.units === 'secs' && threshold) {
+    const secPerKm = targetMid(t);
+    if (secPerKm > 0) pct = (1000 / secPerKm / threshold) * 100;
+  }
+  return pct != null ? bucketIndex(pct, PACE_BUCKET_BOUNDS, true) : null;
+}
+
+/** Projection puissance vélo : cible %FTP / watts / zone de puissance, sinon FC
+ * (Z1-Z2 -> EF, Z3 -> zone grise, Z4 -> seuil, Z5+ -> VO2). */
+function classifyBikeStep(step, settings) {
+  const pb = powerTargetBucket(step, settings);
+  if (pb != null) return { bucket: pb, estimated: false };
+  const hz = hrTargetZone(step.hr, settings);
+  if (hz != null) return { bucket: hz <= 2 ? 0 : hz === 3 ? 1 : hz === 4 ? 2 : 3, estimated: true };
+  return { bucket: 0, estimated: false }; // étape sans cible (échauffement libre…) : endurance
+}
+
+function buildPlannedPowerRows(futureRaw, profile, today, realActivityDates) {
+  const workouts = upcomingWorkouts(futureRaw, BIKE_TYPES, today, realActivityDates);
+  return buildPlannedZoneRows(workouts, 4, sportLabelFor, (step, e) =>
+    classifyBikeStep(step, sportSettingsFor(profile, e.type) || sportSettingsFor(profile, 'Ride'))
+  );
+}
+
+/** Projection allure CAP : cible %allure seuil / zone d'allure / allure absolue, sinon FC (modèle FC
+ * à 4 zones : Z1 -> EF, Z2-Z3 -> zone grise, Z4 -> sub-seuil, Z5+ -> VO2). */
+function classifyRunStep(step, settings) {
+  const pb = paceTargetBucket(step, settings);
+  if (pb != null) return { bucket: pb, estimated: false };
+  const hz = hrTargetZone(step.hr, settings);
+  if (hz != null) return { bucket: hz === 1 ? 0 : hz <= 3 ? 1 : hz === 4 ? 2 : 3, estimated: true };
+  return { bucket: 0, estimated: false };
+}
+
+function buildPlannedPaceRows(futureRaw, profile, today, realActivityDates) {
+  const workouts = upcomingWorkouts(futureRaw, RUN_TRAIL, today, realActivityDates);
+  return buildPlannedZoneRows(workouts, 4, runSubSportLabel, (step, e) =>
+    classifyRunStep(step, sportSettingsFor(profile, e.type) || sportSettingsFor(profile, 'Run'))
+  );
+}
+
+// ------------------------------------------------------------
+// Calendrier (page Planification) : zones des séances planifiées, y compris celles pas encore
+// envoyées à Intervals.icu (on n'a alors que leur description texte, pas de workout_doc).
+// ------------------------------------------------------------
+
+/** Cible d'une étape à partir du texte qui suit sa durée dans une description Intervals.icu
+ * ("90-92% Pace", "80%-85% FTP", "Z1-Z2 Pace", "65-75% HR", "94-98% LTHR", "250w", "4:00/km Pace"…),
+ * au format des étapes de workout_doc ({ pace | hr | power: { start, end, units } }). */
+function parseStepTarget(text, isBike) {
+  const t = String(text || '').trim();
+  if (!t) return {};
+  const word = (rest) => {
+    const w = String(rest || '').trim().toLowerCase();
+    if (w.startsWith('lthr')) return 'lthr';
+    if (w.startsWith('hr')) return 'hr';
+    if (w.startsWith('pace')) return 'pace';
+    if (w.startsWith('ftp') || w.startsWith('power')) return 'power';
+    return isBike ? 'power' : 'pace'; // pas d'unité : cible par défaut du sport
+  };
+  let m = t.match(/^(\d+(?:\.\d+)?)\s*(%?)\s*(?:-\s*(\d+(?:\.\d+)?)\s*%)?\s*(.*)$/);
+  if (m && (m[2] || m[3]) && !/^\d+:\d/.test(t)) {
+    const range = { start: Number(m[1]), end: Number(m[3] != null ? m[3] : m[1]) };
+    const w = word(m[4]);
+    if (w === 'lthr') return { hr: { ...range, units: '%lthr' } };
+    if (w === 'hr') return { hr: { ...range, units: '%hr' } };
+    if (w === 'power') return { power: { ...range, units: '%ftp' } };
+    return { pace: { ...range, units: '%pace' } };
+  }
+  m = t.match(/^Z(\d)(?:\s*-\s*Z(\d))?\s*(.*)$/i);
+  if (m) {
+    const range = { start: Number(m[1]), end: Number(m[2] || m[1]) };
+    const w = word(m[3]);
+    if (w === 'hr' || w === 'lthr') return { hr: { ...range, units: 'hr_zone' } };
+    if (w === 'power') return { power: { ...range, units: 'power_zone' } };
+    return { pace: { ...range, units: 'pace_zone' } };
+  }
+  m = t.match(/^(\d+)(?:\s*-\s*(\d+))?\s*w\b/i);
+  if (m) return { power: { start: Number(m[1]), end: Number(m[2] || m[1]), units: 'w' } };
+  m = t.match(/^(\d+):(\d{2})(?:\s*-\s*(\d+):(\d{2}))?\s*(?:\/\s*km\b|pace\b|$)/i); // allure absolue (min:s par km)
+  if (m) {
+    const a = Number(m[1]) * 60 + Number(m[2]);
+    const b = m[3] != null ? Number(m[3]) * 60 + Number(m[4]) : a;
+    return { pace: { start: a, end: b, units: 'secs' } };
+  }
+  m = t.match(/^(\d+)(?:\s*-\s*(\d+))?\s*bpm\b/i);
+  if (m) return { hr: { start: Number(m[1]), end: Number(m[2] || m[1]), units: 'bpm' } };
+  return {};
+}
+
+/** Étapes (format workout_doc aplati : [{ step, secs }]) d'une description Intervals.icu. */
+function stepsFromDescription(description, isBike) {
+  return parseDescriptionSteps(description)
+    .filter((s) => s.durationMin > 0)
+    .map((s) => {
+      const targetText = s.lowPct != null ? `${s.lowPct}-${s.highPct}% ${s.zone || ''}` : s.zone;
+      return { step: parseStepTarget(targetText, isBike), secs: s.durationMin * 60 };
+    });
+}
+
+/**
+ * Minutes par zone (EF / zone grise / sub-seuil / VO2) de séances planifiées, avec les mêmes règles
+ * que la projection du dashboard. `sessions` : [{ key, type, description, workoutDoc? }] ; le
+ * workout_doc d'Intervals.icu est privilégié quand il existe (séance déjà envoyée et non modifiée).
+ * Renvoie { [key]: { sport: 'CAP' | 'Vélo', minutes: [4] } } (séances d'autres sports ou sans
+ * étape reconnue : absentes).
+ */
+function classifyPlannedSessions(profile, sessions) {
+  const out = {};
+  for (const s of Array.isArray(sessions) ? sessions : []) {
+    const key = normalizeSportKey(s.type);
+    const isRun = RUN_TRAIL.has(key);
+    const isBike = BIKE_TYPES.has(key);
+    if (!isRun && !isBike) continue;
+    const settings = sportSettingsFor(profile, s.type) || sportSettingsFor(profile, isBike ? 'Ride' : 'Run');
+    const steps = s.workoutDoc && Array.isArray(s.workoutDoc.steps) && s.workoutDoc.steps.length
+      ? flattenWorkoutSteps(s.workoutDoc.steps)
+      : stepsFromDescription(s.description, isBike);
+    if (!steps.length) continue;
+    const minutes = [0, 0, 0, 0];
+    for (const { step, secs } of steps) {
+      const { bucket } = isBike ? classifyBikeStep(step, settings) : classifyRunStep(step, settings);
+      minutes[bucket] += secs / 60;
+    }
+    out[s.key] = { sport: isBike ? 'Vélo' : 'CAP', minutes: minutes.map((m) => Math.round(m * 10) / 10) };
+  }
+  return out;
+}
+
+/** Minutes réalisées par zone et par semaine (CAP : allure seconde par seconde ; vélo : puissance),
+ * mêmes calculs que le graphique "Travail par zone" du dashboard. { byWeek: { semaine: [4] } }. */
+async function buildRealizedZoneHistory(apiKey, athleteId, startIso, endIso) {
+  const [rawEvents, profile] = await Promise.all([
+    fetchIntervalsEvents(apiKey, startIso, endIso, athleteId),
+    fetchAthleteProfile(apiKey, athleteId).catch(() => null),
+  ]);
+  const f = prepareActivities(rawEvents);
+  const pace = await buildPaceZoneChart(f, [], profile, apiKey, null).catch(() => null);
+  const bike = buildPowerZoneChartFor(f, [], profile, BIKE_TYPES, 'Ride', sportLabelFor);
+  const byWeek = {};
+  for (const r of [...((pace && pace.pace && pace.pace.rows) || []), ...(bike.rows || [])]) {
+    const arr = byWeek[r.week] || (byWeek[r.week] = [0, 0, 0, 0]);
+    r.minutes.forEach((m, i) => (arr[i] += m));
+  }
+  return { byWeek };
+}
+
+/** Projection FC, tous sports planifiés : cible FC -> zone FC (Z1 / Z2-Z3 / Z4 / Z5-Z7) ; à défaut,
+ * cible d'allure (CAP) ou de puissance (vélo) convertie sur le même rang de zone
+ * (EF -> Z1, zone grise -> Z2-Z3, seuil -> Z4, VO2 -> Z5-Z7) ; sans cible -> Z1. */
+function buildPlannedHrRows(futureRaw, profile, today, realActivityDates) {
+  const workouts = upcomingWorkouts(futureRaw, null, today, realActivityDates);
+  return buildPlannedZoneRows(workouts, 4, sportLabelFor, (step, e) => {
+    const key = normalizeSportKey(e.type);
+    const settings = sportSettingsFor(profile, e.type) || sportSettingsFor(profile, BIKE_TYPES.has(key) ? 'Ride' : 'Run');
+    const hz = hrTargetZone(step.hr, settings);
+    if (hz != null) return { bucket: hrZoneGroupIndex(`Z${hz}`), estimated: false };
+    const alt = RUN_TRAIL.has(key) ? paceTargetBucket(step, settings) : BIKE_TYPES.has(key) ? powerTargetBucket(step, settings) : null;
+    if (alt != null) return { bucket: alt, estimated: true };
+    return { bucket: 0, estimated: false };
+  });
 }
 
 // ------------------------------------------------------------
@@ -751,41 +1302,6 @@ async function buildDashboardData({
   // Charge totale planifiée (pas seulement le "reste à faire") : la semaine en cours doit refléter
   // le plan complet dans l'ACWR prévisionnel, y compris les séances planifiées déjà réalisées.
   const forecastWeekly = calculateForecastAcwr(dfUntilPeriodEnd, forecast.totalPlannedDaily);
-  const planRoll = buildPlanRoll(dfUntilPeriodEnd, forecast.forecastDaily);
-
-  // ------------------------------------------------------------
-  // Charge Foster par sport (empilé) + Foster 7j
-  // ------------------------------------------------------------
-  const sportDailyRaw = dailyLoadBySport(df).map((r) => ({
-    ...r,
-    sport: RUN_TRAIL.has(normalizeSportKey(r.sport)) ? 'Run / Trail' : r.sport,
-  }));
-  const sportDailyMap = groupSum(sportDailyRaw, (r) => `${r.date}\u0000${r.sport}`, (r) => r.foster_load);
-  const sportDailyMerged = [...sportDailyMap.entries()].map(([k, v]) => {
-    const [date, sport] = k.split('\u0000');
-    return { date, sport, foster_load: v };
-  });
-
-  const sportDisplay = sportDailyMerged.filter(
-    (r) => r.date && compareIso(r.date, pStart) >= 0 && compareIso(r.date, pEnd) <= 0
-  );
-  const sportsSet = [...new Set(sportDisplay.map((r) => r.sport))].sort();
-  const sportDates = [...new Set(sportDisplay.map((r) => r.date))].sort(compareIso);
-  const sportPivotMap = new Map();
-  for (const r of sportDisplay) sportPivotMap.set(`${r.date}\u0000${r.sport}`, r.foster_load);
-
-  const sportFosterChart = {
-    dates: sportDates,
-    sports: sportsSet.map((sport) => ({
-      name: sport,
-      values: sportDates.map((d) => sportPivotMap.get(`${d}\u0000${sport}`) || 0),
-    })),
-    roll7: (() => {
-      const roll = dailyLoad(df).filter((d) => compareIso(d.date, pStart) >= 0 && compareIso(d.date, pEnd) <= 0);
-      return { dates: roll.map((d) => d.date), values: roll.map((d) => d.load_7d), last: roll.length ? roll[roll.length - 1] : null };
-    })(),
-    planRoll7: { dates: planRoll.map((d) => d.date), values: planRoll.map((d) => d.load_7d) },
-  };
 
   // ------------------------------------------------------------
   // CAP — km / D+ / heures hebdomadaires
@@ -837,6 +1353,7 @@ async function buildDashboardData({
     plannedWeeks: [...forecast.planBikeWeekly.keys()].sort(compareIso),
     plannedHeures: [...forecast.planBikeWeekly.keys()].sort(compareIso).map((w) => forecast.planBikeWeekly.get(w)),
     plannedRaces: [...forecast.planBikeWeekly.keys()].sort(compareIso).map((w) => (forecast.planRaceWeekly.get(w) || []).join(', ')),
+    plannedKj: [...forecast.planBikeWeekly.keys()].sort(compareIso).map((w) => Math.round((forecast.planBikeKjWeekly && forecast.planBikeKjWeekly.get(w)) || 0)),
     dplusScale: DPLUS_SCALE,
   };
 
@@ -887,6 +1404,10 @@ async function buildDashboardData({
   const plannedTotalWeeklyMap = groupSum(forecast.totalPlannedDaily, (d) => weekStartMonday(d.date), (d) => d.foster_load);
   const loadBarWeeks = [...new Set([...realWeeklyMap.keys(), ...plannedWeeklyMap.keys()])].sort(compareIso);
 
+  // ACWR journalier : historique complet (pas borné à pEnd) pour que "aujourd'hui" soit toujours
+  // calculé, même si la dernière activité loggée est ancienne.
+  const dailyAcwrChart = buildDailyAcwr(df, futureDaily, today, pStart);
+
   const acwrChart = {
     weeks: metricsDisplay.map((m) => m.week),
     acwr: metricsDisplay.map((m) => m.acwr),
@@ -913,7 +1434,6 @@ async function buildDashboardData({
   const canonicalWeeks = metricsDisplay.map((m) => m.week);
   const plannedTrimpByWeek = buildPlannedTrimpByWeek(futureRaw, dfUntilPeriodEnd, realActivityDates, today);
   const trimpChart = buildTrimpChart(dfUntilPeriodEnd, loadBarWeeks, plannedTrimpByWeek);
-  const hrZoneChart = buildHrZoneChart(f, canonicalWeeks);
   const efficiencyChart = buildEfficiencyChart(f, canonicalWeeks);
 
   let athleteProfile = null;
@@ -927,19 +1447,28 @@ async function buildDashboardData({
     // Défensif : ces métriques ne doivent jamais faire échouer tout le dashboard (ex: compte sans
     // accès au profil / au bien-être, ou API momentanément indisponible).
   }
-  const powerZoneChart = buildPowerZoneChart(f, canonicalWeeks, athleteProfile);
+  const plannedCtx = { futureRaw, today, realActivityDates };
+  const hrZoneChart = buildHrZoneChart(f, canonicalWeeks, plannedCtx, athleteProfile);
+  const powerZoneChart = buildPowerZoneChart(f, canonicalWeeks, athleteProfile, plannedCtx);
+  let paceZoneChart = null;
+  try {
+    paceZoneChart = await buildPaceZoneChart(f, canonicalWeeks, athleteProfile, apiKey, plannedCtx);
+  } catch (e) {
+    paceZoneChart = null; // défensif : ne doit jamais faire échouer tout le dashboard
+  }
 
   return {
     empty: false,
     meta: { minDate, maxDate, allTypes, selectedTypes, periodStart: pStart, periodEnd: pEnd },
     kpis,
-    sportFosterChart,
+    dailyAcwrChart,
     capChart,
     bikeChart,
     acwrChart,
     trimpChart,
     hrZoneChart,
     powerZoneChart,
+    paceZoneChart,
     efficiencyChart,
     wellnessChart,
     currentWeekSessions,
@@ -949,4 +1478,4 @@ async function buildDashboardData({
   };
 }
 
-module.exports = { buildDashboardData };
+module.exports = { buildDashboardData, classifyPlannedSessions, buildRealizedZoneHistory };

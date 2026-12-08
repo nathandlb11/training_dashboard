@@ -8,8 +8,9 @@ filtres interactifs.
 
 ## Fonctionnalités
 
-- **Dashboard** : charge Foster quotidienne par sport (+ courbe 7 jours
-  glissants et prolongation planifiée), TRIMP hebdomadaire (2e mesure de
+- **Dashboard** : ACWR journalier glissant (charge 7 jours / moyenne
+  hebdo des 28 jours précédents) avec projection sur les séances planifiées
+  et widget du jour / J+7 / pic et creux à 28 jours, TRIMP hebdomadaire (2e mesure de
   charge, réel + estimation planifiée à partir des zones de la séance ou,
   à défaut, du TRIMP moyen des séances similaires), volume CAP (km / D+ /
   heures), volume vélo (km / D+ / heures / kJ), temps hebdomadaire dans

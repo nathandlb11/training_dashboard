@@ -12,6 +12,9 @@ const { generateAiWeekPlan } = require('../src/aiPlanner');
 const { generateDeterministicWeekPlan } = require('../src/deterministicPlanner');
 const { addDaysIso, todayIso } = require('../src/dateUtils');
 const { rowsToCsv } = require('../src/csvExport');
+const { resolveAthleteId } = require('../src/athleteSelection');
+const { classifyPlannedSessions, buildRealizedZoneHistory } = require('../src/dashboardData');
+const { fetchAthleteProfile } = require('../src/intervalsApi');
 
 const router = express.Router();
 
@@ -37,7 +40,7 @@ router.get('/planning', async (req, res) => {
     });
   }
 
-  const athleteId = req.query.athleteId || '0';
+  let athleteId = req.query.athleteId || '0';
   const historyStart = req.query.historyStart || addDaysIso(todayIso(), -180);
   const historyEnd = req.query.historyEnd || todayIso();
   const calendarStart = req.query.calendarStart || todayIso();
@@ -50,6 +53,8 @@ router.get('/planning', async (req, res) => {
 
   try {
     athletes = await getAthleteOptions(apiKey);
+    // Athlète de l'URL, sinon celui mémorisé (cookie) : la page est rendue directement pour lui.
+    athleteId = resolveAthleteId(req, athletes);
     chronicData = await getChronicLoad(apiKey, athleteId, historyStart, historyEnd);
     calendar = await getPlannedCalendar(apiKey, athleteId, calendarStart, calendarEnd);
   } catch (e) {
@@ -143,6 +148,32 @@ router.get('/api/planning/chronic', async (req, res) => {
     const { athleteId = '0', historyStart, historyEnd } = req.query;
     const chronicData = await getChronicLoad(apiKey, athleteId, historyStart, historyEnd);
     res.json({ chronicData });
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+// Graphique "Travail par zone" du calendrier : minutes réalisées par zone et par semaine.
+router.get('/api/planning/zone-history', async (req, res) => {
+  const apiKey = getApiKey();
+  if (!apiKey) return res.status(400).json({ error: 'Clé API Intervals.icu manquante.' });
+  try {
+    const { athleteId = '0', start, end } = req.query;
+    const history = await buildRealizedZoneHistory(apiKey, athleteId, start || addDaysIso(todayIso(), -63), end || todayIso());
+    res.json(history);
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+// Minutes par zone de séances décrites en texte (séances en attente ou modifiées, pas encore envoyées).
+router.post('/api/planning/classify-zones', express.json({ limit: '1mb' }), async (req, res) => {
+  const apiKey = getApiKey();
+  if (!apiKey) return res.status(400).json({ error: 'Clé API Intervals.icu manquante.' });
+  try {
+    const { athleteId = '0', sessions = [] } = req.body || {};
+    const profile = await fetchAthleteProfile(apiKey, athleteId).catch(() => null);
+    res.json({ zones: classifyPlannedSessions(profile, sessions.map((s) => ({ key: s.key, type: s.type, description: s.description }))) });
   } catch (e) {
     res.status(500).json({ error: e.message });
   }

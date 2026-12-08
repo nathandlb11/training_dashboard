@@ -62,7 +62,19 @@
 
   // ── State ──────────────────────────────────────────────────────
   let athleteId = boot.athleteId || '0';
+  // Incrémenté à chaque changement d'athlète : toute réponse réseau reçue pour une génération
+  // antérieure est ignorée (sinon une requête lente de l'athlète précédent écrasait les données
+  // du nouvel athlète -> calendrier / graphique mélangeant deux personnes).
+  let athleteGen = 0;
   let chronicData = boot.chronicData;
+  // Graphique "Travail par zone" : minutes réalisées par zone et par semaine (serveur) et zones des
+  // séances décrites en texte (en attente / modifiées), classées par le serveur et mises en cache.
+  let zoneHistory = null; // { semaine: [EF, grise, sub-seuil, VO2] }
+  const zoneTextCache = new Map(); // `${athleteId}|${type}|${description}` -> { sport, minutes } | null
+  const zoneTextInFlight = new Set();
+  let zoneClassifyTimer = null;
+  let zoneChart = null;
+  let qualityLineHidden = localStorage.getItem('planning.qualityLineHidden') === '1';
   let calendarCache = {}; // "YYYY-MM" -> [sessions] | null (loading)
   let pendingSessions = [];
   let libraryTargetDate = null; // date en attente de sélection dans la modale bibliothèque
@@ -265,6 +277,7 @@
   }
 
   async function loadChronicData() {
+    const gen = athleteGen;
     try {
       const params = new URLSearchParams({
         athleteId,
@@ -273,9 +286,11 @@
       });
       const res = await fetch(`/api/planning/chronic?${params.toString()}`);
       const body = await res.json();
+      if (gen !== athleteGen) return; // réponse d'un athlète précédent
       if (!res.ok) throw new Error(body.error);
       chronicData = body.chronicData;
     } catch (_) {
+      if (gen !== athleteGen) return;
       chronicData = null;
     }
     renderLoadChart();
@@ -287,6 +302,7 @@
     if (calendarCache[mk] !== undefined && mk !== bootSeededMonthKey) return;
     bootSeededMonthKey = null; // ne contourne le dédoublonnage qu'une seule fois (premier fetch réel du mois du boot)
     calendarCache[mk] = null; // loading sentinel
+    const gen = athleteGen;
     const mm = String(month).padStart(2, '0');
     const firstIso = `${year}-${mm}-01`;
     const lastDay = new Date(Date.UTC(year, month, 0)).getUTCDate();
@@ -294,8 +310,10 @@
     try {
       const res = await fetch(`/api/planning/calendar?athleteId=${encodeURIComponent(athleteId)}&start=${firstIso}&end=${lastIso}`);
       const body = await res.json();
+      if (gen !== athleteGen) return; // réponse d'un athlète précédent : ne pas polluer le cache
       calendarCache[mk] = res.ok ? (body.calendar || []) : [];
     } catch (_) {
+      if (gen !== athleteGen) return;
       calendarCache[mk] = [];
     }
     // Le graphique dépend aussi du cache calendrier (charge déjà planifiée sur les semaines futures) :
@@ -773,9 +791,11 @@
     el.intervalsBody.innerHTML = '<p class="caption">Chargement…</p>';
     el.intervalsModal.style.display = 'flex';
     try {
+      const gen = athleteGen;
       const qs = new URLSearchParams({ athleteId, sportKey: sportKey || '' }).toString();
       const res = await fetch(`/api/planning/activity/${encodeURIComponent(activityId)}/intervals?${qs}`);
       const body = await res.json();
+      if (gen !== athleteGen) return;
       if (!res.ok) throw new Error(body.error || 'Erreur de chargement.');
       el.intervalsBody.innerHTML = intervalsTableHtml(body.intervals, sportKey);
     } catch (e) {
@@ -1121,6 +1141,7 @@
     state.planningType = planningType;
     const btn = el.monthGrid && el.monthGrid.querySelector(`.cw-ai-prefill[data-week="${week}"]`);
     if (btn) { btn.disabled = true; btn.textContent = '⏳ IA…'; }
+    const gen = athleteGen;
 
     try {
       const res = await fetch('/api/planning/ai-week', {
@@ -1140,6 +1161,7 @@
         }),
       });
       const body = await res.json();
+      if (gen !== athleteGen) return; // athlète changé pendant la génération : ne rien appliquer
       if (!res.ok) throw new Error(body.error || "Échec de la proposition IA.");
 
       const weekEnd = addDaysIso(week, 6);
@@ -1173,6 +1195,7 @@
     const state = getWeekState(week);
     const btn = el.monthGrid && el.monthGrid.querySelector(`.cw-det-prefill[data-week="${week}"]`);
     if (btn) { btn.disabled = true; btn.textContent = '⏳ Auto…'; }
+    const gen = athleteGen;
 
     try {
       const res = await fetch('/api/planning/deterministic-week', {
@@ -1188,6 +1211,7 @@
         }),
       });
       const body = await res.json();
+      if (gen !== athleteGen) return; // athlète changé pendant la requête : ne rien appliquer
       if (!res.ok) throw new Error(body.error || 'Échec du remplissage automatique.');
 
       const weekEnd = addDaysIso(week, 6);
@@ -1403,6 +1427,197 @@
       },
     });
 
+    renderZoneChart(timelineWeeks);
+  }
+
+  // ── Graphique "Travail par zone" (à côté de l'ACWR) ─────────────
+  // Mêmes semaines que le graphique ACWR. Réalisé (serveur, mêmes calculs que le dashboard) + séances
+  // planifiées restantes : déjà sur Intervals.icu (zones calculées depuis leur workout_doc) et en
+  // attente / modifiées (zones déduites de la description), mises à jour en direct.
+  const ZONE_NAMES = ['EF', 'Zone grise', 'Sub-seuil', 'VO2'];
+  const ZONE_COLORS = ['#3b82f6', '#94a3b8', '#f59e0b', '#ef4444'];
+  const ZONE_HISTORY_WEEKS = 9; // 4 semaines affichées + 4 pour la moyenne de la 1re + marge
+
+  function zoneRgba(hex, alpha) {
+    const n = parseInt(hex.replace('#', ''), 16);
+    return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${alpha})`;
+  }
+
+  async function loadZoneHistory() {
+    const gen = athleteGen;
+    try {
+      const qs = new URLSearchParams({ athleteId, start: addDaysIso(currentWeekIso(), -7 * ZONE_HISTORY_WEEKS), end: todayIso() });
+      const res = await fetch(`/api/planning/zone-history?${qs.toString()}`);
+      const body = await res.json();
+      if (gen !== athleteGen) return;
+      if (!res.ok) throw new Error(body.error);
+      zoneHistory = body.byWeek || {};
+    } catch (_) {
+      if (gen !== athleteGen) return;
+      zoneHistory = {};
+    }
+    renderLoadChart();
+  }
+
+  /** Zones d'une séance décrite en texte : cache, sinon demandée au serveur (par lot, en différé). */
+  function zonesFromText(type, description) {
+    const key = `${athleteId}|${type || ''}|${description || ''}`;
+    if (zoneTextCache.has(key)) return zoneTextCache.get(key);
+    if (!zoneTextInFlight.has(key)) {
+      zoneTextInFlight.add(key);
+      clearTimeout(zoneClassifyTimer);
+      zoneClassifyTimer = setTimeout(flushZoneClassify, 250);
+    }
+    return undefined;
+  }
+
+  async function flushZoneClassify() {
+    const keys = [...zoneTextInFlight].filter((k) => !zoneTextCache.has(k));
+    if (!keys.length) return;
+    const gen = athleteGen;
+    const sessions = keys.map((key) => {
+      const [, type, ...rest] = key.split('|');
+      return { key, type, description: rest.join('|') };
+    });
+    try {
+      const res = await fetch('/api/planning/classify-zones', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ athleteId, sessions }),
+      });
+      const body = await res.json();
+      if (!res.ok) throw new Error(body.error);
+      keys.forEach((k) => zoneTextCache.set(k, (body.zones && body.zones[k]) || null));
+    } catch (_) {
+      keys.forEach((k) => zoneTextCache.set(k, null));
+    }
+    keys.forEach((k) => zoneTextInFlight.delete(k));
+    if (gen === athleteGen) renderLoadChart();
+  }
+
+  /** Minutes par zone des séances planifiées restantes, par semaine (modifs / suppressions / ajouts en attente appliqués). */
+  function plannedZoneMinutesByWeek() {
+    const byWeek = {};
+    const add = (date, zones) => {
+      if (!zones || !date || date < todayIso()) return;
+      const week = getMondayIso(date);
+      const arr = byWeek[week] || (byWeek[week] = [0, 0, 0, 0]);
+      zones.minutes.forEach((m, i) => (arr[i] += m));
+    };
+    for (const s of allRealSessionsInCache()) {
+      if (s.status !== 'upcoming' && s.status !== 'today') continue;
+      const key = s.id != null ? String(s.id) : null;
+      if (key && pendingDeletes.has(key)) continue;
+      const edit = key ? pendingEdits[key] : null;
+      const descChanged = edit && edit.description != null && (edit.description !== s.description || (edit.type && edit.type !== s.type));
+      add(edit && edit.date ? edit.date : s.date, descChanged ? zonesFromText(edit.type || s.type, edit.description) : s.zones);
+    }
+    for (const p of pendingSessions) add(p.date, zonesFromText(p.type, p.description));
+    return byWeek;
+  }
+
+  function renderZoneChart(timelineWeeks) {
+    const canvas = $('zone_chart');
+    if (!canvas || !window.QualityCoherence) return;
+    const QC = window.QualityCoherence;
+    const current = currentWeekIso();
+    const zero = () => [0, 0, 0, 0];
+    const realBy = zoneHistory || {};
+    const plannedBy = plannedZoneMinutesByWeek();
+    const real = (w) => realBy[w] || zero();
+    const planned = (w) => (w >= current && plannedBy[w]) || zero();
+    const total = (w) => real(w).map((v, i) => v + planned(w)[i]);
+    const weekSum = (arr) => arr.reduce((t, v) => t + v, 0);
+
+    const allWeeks = [...new Set([...Object.keys(realBy), ...timelineWeeks])].sort();
+    const coherence = QC.computeQualityCoherence(allWeeks, total, timelineWeeks);
+    const dotWeeks = new Set(timelineWeeks.filter((w) => w >= current && weekSum(planned(w)) > 0));
+
+    const hours = (min) => Math.round((min / 60) * 10) / 10;
+    const datasets = [];
+    ZONE_NAMES.forEach((name, i) => {
+      datasets.push({
+        type: 'bar', label: name, zoneIndex: i, isPlanned: false, stack: 'zones', borderRadius: 3,
+        backgroundColor: ZONE_COLORS[i],
+        data: timelineWeeks.map((w) => ({ x: w, y: hours(real(w)[i]) })),
+      });
+    });
+    ZONE_NAMES.forEach((name, i) => {
+      datasets.push({
+        type: 'bar', label: `${name} (prévu)`, zoneIndex: i, isPlanned: true, stack: 'zones', borderRadius: 3,
+        backgroundColor: zoneRgba(ZONE_COLORS[i], 0.28),
+        borderColor: zoneRgba(ZONE_COLORS[i], 0.85),
+        borderWidth: { top: 1, left: 1, right: 1, bottom: 0 },
+        data: timelineWeeks.map((w) => ({ x: w, y: hours(planned(w)[i]) })),
+      });
+    });
+
+    const firstPlannedIdx = timelineWeeks.findIndex((w) => dotWeeks.has(w));
+    datasets.push(QC.qualityLineDataset(
+      timelineWeeks.map((w) => ({ x: w, y: Math.round(QC.weightedQuality(total(w))) })),
+      firstPlannedIdx >= 0 ? firstPlannedIdx : null,
+      qualityLineHidden
+    ));
+
+    if (zoneChart) zoneChart.destroy();
+    zoneChart = new Chart(canvas.getContext('2d'), {
+      data: { labels: timelineWeeks, datasets },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        animation: false,
+        interaction: { mode: 'index', intersect: false },
+        onClick: (_, elements) => {
+          if (!elements.length) return;
+          const week = timelineWeeks[elements[0].index];
+          if (week >= current) goToWeek(week);
+        },
+        plugins: {
+          // Légende réduite à la courbe de qualité pondérée : un clic la masque / l'affiche.
+          legend: {
+            labels: { color: '#9aa7c2', boxWidth: 12, filter: (item) => item.text === QC.QUALITY_LINE_LABEL },
+            onClick: (e, item, legend) => {
+              const chart = legend.chart;
+              chart.setDatasetVisibility(item.datasetIndex, !chart.isDatasetVisible(item.datasetIndex));
+              qualityLineHidden = !chart.isDatasetVisible(item.datasetIndex);
+              localStorage.setItem('planning.qualityLineHidden', qualityLineHidden ? '1' : '0');
+              chart.update();
+            },
+          },
+          tooltip: {
+            // Une ligne par zone (réalisé + prévu cumulés) : la barre réalisée si elle existe, sinon la prévue.
+            filter: (ctx) => {
+              const w = ctx.raw && ctx.raw.x;
+              const i = ctx.dataset.zoneIndex;
+              if (!w || !(total(w)[i] > 0)) return false;
+              const hasReal = real(w)[i] > 0;
+              return ctx.dataset.isPlanned ? !hasReal : hasReal;
+            },
+            itemSort: (a, b) => b.dataset.zoneIndex - a.dataset.zoneIndex,
+            callbacks: {
+              title: (items) => (items.length ? `Semaine du ${fmtDateFR(items[0].raw.x)}` : ''),
+              label: (ctx) => `${ZONE_NAMES[ctx.dataset.zoneIndex]} : ${fmtMinutes(Math.round(total(ctx.raw.x)[ctx.dataset.zoneIndex]))}`,
+              footer: (items) => {
+                if (!items.length) return [];
+                const w = items[0].raw.x;
+                return [`Total : ${fmtMinutes(Math.round(weekSum(total(w))))} · qualité pondérée ${Math.round(QC.weightedQuality(total(w)))} min`, ...QC.coherenceFooterLines(coherence.get(w), dotWeeks.has(w)).filter(Boolean)];
+              },
+            },
+          },
+        },
+        scales: {
+          x: { stacked: true, ticks: { color: '#9aa7c2', callback: (_, idx) => fmtDateFR(timelineWeeks[idx]) }, grid: { color: '#2a3348' } },
+          y: {
+            stacked: true,
+            beginAtZero: true,
+            title: { display: true, text: 'Heures / semaine', color: '#9aa7c2' },
+            ticks: { color: '#9aa7c2' },
+            grid: { color: '#2a3348' },
+          },
+          yQuality: QC.qualityAxis('#9aa7c2'),
+        },
+      },
+    });
   }
 
   /** Navigue le calendrier vers le mois d'une semaine donnée et met en évidence sa barre d'actions (utilisé par le clic sur le graphique). */
@@ -1426,11 +1641,16 @@
   if (el.athleteSelect) {
     el.athleteSelect.addEventListener('change', () => {
       athleteId = el.athleteSelect.value;
+      athleteGen++;
+      bootSeededMonthKey = null;
+      chronicData = null;
       calendarCache = {};
       pendingSessions = [];
       pendingEdits = {};
       pendingDeletes.clear();
       loadChronicData();
+      zoneHistory = null;
+      loadZoneHistory();
       fetchCalendarMonth(currentYear, currentMonth);
       refreshAll();
     });
@@ -1568,6 +1788,7 @@
   loadIntervalsWorkouts();
   renderMonthCalendar();
   fetchCalendarMonth(currentYear, currentMonth);
+  loadZoneHistory();
   applyChartVisibility();
 
 })();

@@ -9,9 +9,22 @@
   <main>
     <div class="dash-header">
       <div>
-        <h1>Training Load Dashboard</h1>
-        <p class="page-subtitle">Vue d'ensemble de la charge d'entraînement et de la forme.</p>
+        <h1>Vue d'ensemble</h1>
+        <p class="page-subtitle">Charge d'entraînement, forme et intensité.</p>
       </div>
+      <% if (!apiKeyMissing && !error) { %>
+        <div class="toolbar" id="filters-card">
+          <div class="field">
+            <label for="historyStart">Début d'analyse</label>
+            <input type="date" id="historyStart" value="<%= params.historyStart %>" />
+          </div>
+          <button type="button" class="btn-ghost" id="toggleNotesBtn" style="display:none;">Afficher les notes</button>
+          <button type="button" class="btn-ghost" id="exportCsvBtn">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+            Exporter CSV
+          </button>
+        </div>
+      <% } %>
     </div>
 
     <% if (apiKeyMissing) { %>
@@ -26,15 +39,6 @@
     <% } %>
 
     <% if (!apiKeyMissing && !error) { %>
-      <div class="toolbar" id="filters-card">
-        <div class="field">
-          <label for="historyStart">Début d'analyse</label>
-          <input type="date" id="historyStart" value="<%= params.historyStart %>" />
-        </div>
-        <button type="button" class="btn-ghost" id="toggleNotesBtn" style="display:none;">🗒️ Afficher les notes</button>
-        <button type="button" class="btn-ghost" id="exportCsvBtn">📥 Exporter CSV</button>
-      </div>
-
       <div id="dashboard-content"></div>
     <% } %>
   </main>

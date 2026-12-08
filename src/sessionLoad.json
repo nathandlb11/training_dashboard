@@ -8,11 +8,18 @@
       "keywordRpe": [
         { "keywords": ["ef", "footing", "récup", "recup", "recovery", "endurance"], "rpe": 3 },
         { "keywords": ["sl + actif", "sortie longue trail"], "rpe": 5 },
-        { "keywords": ["long", "sl", "sortie longue"], "rpe": 4 }
+        { "keywords": ["long", "sl", "sortie longue"], "rpe": 4 },
+        { "keywords": ["Norvégien"], "rpe": 6 },
+        { "keywords": ["VMA", "test"], "rpe": 8 }
       ]
     },
-    "bike": { "default": 2 },
-    "weightTraining": { "default": 7 },
+    "bike": { 
+      "default": 4,
+      "keywordRpe": [
+        { "keywords": ["endurance", "Z2"], "rpe": 2 }
+      ]
+   },
+    "weightTraining": { "default": 6 },
     "other": { "default": 3 }
   }
 }

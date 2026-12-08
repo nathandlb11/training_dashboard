@@ -1,0 +1,97 @@
+/* global Chart */
+// Thème commun Chart.js (dashboard + calendrier) : typo, couleurs, légendes et infobulles.
+// Mode clair / sombre : <html data-theme="light|dark"> (posé dans head.ejs avant l'affichage).
+// Les graphiques sont écrits avec des couleurs neutres "sombres" ; en mode clair, elles sont
+// remplacées à la création de chaque graphique (et à chaque bascule) par leur équivalent clair.
+(function () {
+  const DARK_TO_LIGHT = {
+    '#8b8d98': '#5b5d68',
+    'rgba(255,255,255,0.06)': 'rgba(0,0,0,0.07)',
+    '#9aa7c2': '#55607a',
+    '#2a3348': '#e3e6ed',
+    '#d4d4d8': '#3f3f46',
+    '#fafafa': '#18181b',
+    'rgba(24,24,27,0.96)': 'rgba(255,255,255,0.97)',
+    'rgba(255,255,255,0.1)': 'rgba(0,0,0,0.12)',
+  };
+  const LIGHT_TO_DARK = Object.fromEntries(Object.entries(DARK_TO_LIGHT).map(([k, v]) => [v, k]));
+
+  const isLight = () => document.documentElement.getAttribute('data-theme') === 'light';
+  /** Choisit une couleur selon le thème (pour les plugins qui dessinent eux-mêmes sur le canvas). */
+  const pick = (dark, light) => (isLight() ? light : dark);
+
+  /** Remplace récursivement les couleurs connues d'un objet d'options (fonctions et objets non "plats" ignorés). */
+  function remap(obj, map, seen = new Set()) {
+    if (!obj || typeof obj !== 'object' || seen.has(obj)) return;
+    seen.add(obj);
+    for (const k of Object.keys(obj)) {
+      const v = obj[k];
+      if (typeof v === 'string') {
+        const key = v.replace(/\s+/g, '').toLowerCase();
+        if (map[key]) obj[k] = map[key];
+      } else if (v && typeof v === 'object' && (Array.isArray(v) || Object.getPrototypeOf(v) === Object.prototype || Object.getPrototypeOf(v) === null)) {
+        remap(v, map, seen);
+      }
+    }
+  }
+
+  window.ChartTheme = { isLight, pick };
+
+  if (!window.Chart) return;
+  const d = Chart.defaults;
+  d.font.family = '"Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+  d.font.size = 12;
+  d.color = '#8b8d98';
+  d.borderColor = 'rgba(255,255,255,0.06)';
+  d.plugins.legend.labels.usePointStyle = true;
+  d.plugins.legend.labels.pointStyle = 'circle';
+  d.plugins.legend.labels.boxWidth = 7;
+  d.plugins.legend.labels.boxHeight = 7;
+  d.plugins.legend.labels.padding = 14;
+  Object.assign(d.plugins.tooltip, {
+    backgroundColor: 'rgba(24,24,27,0.96)',
+    borderColor: 'rgba(255,255,255,0.1)',
+    borderWidth: 1,
+    titleColor: '#fafafa',
+    bodyColor: '#d4d4d8',
+    footerColor: '#fafafa',
+    padding: 10,
+    cornerRadius: 8,
+    boxPadding: 4,
+    usePointStyle: true,
+    titleFont: { weight: '600' },
+  });
+  d.elements.bar.borderRadius = 3;
+  d.elements.line.borderWidth = 2;
+
+  function applyDefaults(map) {
+    for (const k of ['color', 'borderColor']) {
+      const key = String(d[k]).replace(/\s+/g, '').toLowerCase();
+      if (map[key]) d[k] = map[key];
+    }
+    remap(d.plugins.tooltip, map);
+  }
+  if (isLight()) applyDefaults(DARK_TO_LIGHT);
+
+  // Chaque nouveau graphique prend les couleurs du thème courant.
+  Chart.register({
+    id: 'themeColors',
+    beforeInit(chart) {
+      if (isLight()) remap(chart.config.options, DARK_TO_LIGHT);
+    },
+  });
+
+  /** Bascule clair / sombre : mémorise le choix et recolore les graphiques déjà affichés. */
+  window.ChartTheme.setTheme = function (theme) {
+    const light = theme === 'light';
+    if (light === isLight()) return;
+    document.documentElement.setAttribute('data-theme', light ? 'light' : 'dark');
+    try { localStorage.setItem('theme', light ? 'light' : 'dark'); } catch (e) { /* ignore */ }
+    const map = light ? DARK_TO_LIGHT : LIGHT_TO_DARK;
+    applyDefaults(map);
+    Object.values(Chart.instances || {}).forEach((chart) => {
+      remap(chart.config.options, map);
+      chart.update('none');
+    });
+  };
+})();

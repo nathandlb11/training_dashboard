@@ -1,4 +1,13 @@
 <meta charset="UTF-8" />
+<script>
+  // Thème clair / sombre posé avant l'affichage (pas de flash) : choix mémorisé, sinon réglage du système.
+  (function () {
+    var t = null;
+    try { t = localStorage.getItem('theme'); } catch (e) {}
+    if (t !== 'light' && t !== 'dark') t = window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+    document.documentElement.setAttribute('data-theme', t);
+  })();
+</script>
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
 <title><%= typeof pageTitle !== 'undefined' ? pageTitle : 'Training Load Dashboard' %></title>
 
@@ -7,7 +16,7 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
 <meta name="apple-mobile-web-app-title" content="Training Load" />
 <meta name="mobile-web-app-capable" content="yes" />
-<meta name="theme-color" content="#0a0c12" />
+<meta name="theme-color" content="#09090b" />
 <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
 <link rel="icon" type="image/png" sizes="32x32" href="/icons/icon-32.png" />
 <link rel="manifest" href="/manifest.json" />
@@ -18,3 +27,5 @@
 <link rel="stylesheet" href="/css/style.css" />
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/chartjs-adapter-date-fns@3.0.0/dist/chartjs-adapter-date-fns.bundle.min.js"></script>
+<script src="/js/chart-theme.js"></script>
+<script src="/js/quality-coherence.js"></script>

@@ -5,6 +5,7 @@ const { prepareActivities, calculatePlanningTargets, effectiveRpeForPlanned } = 
 const { dateOnly, addDaysIso, weekStartMonday, todayIso, compareIso } = require('./dateUtils');
 const { fmtTime } = require('./format');
 const sessionLoad = require('./sessionLoad.json');
+const { classifyPlannedSessions } = require('./dashboardData');
 
 const NUM = (v, def = 0) => {
   const n = Number(v);
@@ -61,6 +62,13 @@ async function getPlannedCalendar(apiKey, athleteId, start, end) {
   const today = todayIso();
 
   const plannedRaw = (raw || []).filter((e) => ['WORKOUT', 'PLAN'].includes(String(e.category || '').toUpperCase()));
+  // Minutes par zone (EF / grise / sub-seuil / VO2) de chaque séance, d'après son workout_doc :
+  // alimente le graphique "Travail par zone" du calendrier.
+  const profile = await fetchAthleteProfile(apiKey, athleteId).catch(() => null);
+  const zonesById = classifyPlannedSessions(
+    profile,
+    plannedRaw.filter((e) => e.id != null).map((e) => ({ key: String(e.id), type: e.type, description: e.description, workoutDoc: e.workout_doc }))
+  );
 
   const linkedActivityIds = new Set(
     plannedRaw.filter((e) => e.paired_activity_id != null).map((e) => String(e.paired_activity_id))
@@ -111,6 +119,7 @@ async function getPlannedCalendar(apiKey, athleteId, start, end) {
       realAvgWatts: real && Number.isFinite(real.icu_average_watts) ? Math.round(real.icu_average_watts) : null,
       realNormPower: real && Number.isFinite(real.icu_weighted_avg_watts) ? Math.round(real.icu_weighted_avg_watts) : null,
       realNote: real ? real.description || '' : '',
+      zones: e.id != null ? zonesById[String(e.id)] || null : null,
     };
   });
 

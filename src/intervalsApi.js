@@ -38,6 +38,8 @@ class TtlCache {
 
 const cache = new TtlCache(5 * 60 * 1000); // 5 minutes, comme le dashboard Streamlit
 
+const MAX_RATE_LIMIT_RETRIES = 4;
+
 /** Appel authentifié à l'API Intervals.icu avec une clé API personnelle. */
 async function intervalsApiRequest(method, path, apiKey, { params, data, timeout = 30000 } = {}) {
   if (!apiKey) {
@@ -47,15 +49,24 @@ async function intervalsApiRequest(method, path, apiKey, { params, data, timeout
   const url = `${INTERVALS_API_BASE}${path}`;
 
   try {
-    const response = await axios.request({
-      method,
-      url,
-      params,
-      data,
-      timeout,
-      auth: { username: 'API_KEY', password: apiKey },
-      validateStatus: () => true,
-    });
+    let response;
+    // Limite de débit Intervals.icu (HTTP 429) : on réessaie les lectures (GET, sans effet de bord)
+    // après une courte attente (Retry-After si fourni), au lieu d'échouer immédiatement.
+    for (let attempt = 0; ; attempt++) {
+      response = await axios.request({
+        method,
+        url,
+        params,
+        data,
+        timeout,
+        auth: { username: 'API_KEY', password: apiKey },
+        validateStatus: () => true,
+      });
+      if (response.status !== 429 || String(method).toUpperCase() !== 'GET' || attempt >= MAX_RATE_LIMIT_RETRIES) break;
+      const retryAfterS = Number(response.headers && response.headers['retry-after']);
+      const waitMs = Number.isFinite(retryAfterS) && retryAfterS > 0 ? Math.min(retryAfterS * 1000, 10000) : 700 * (attempt + 1);
+      await new Promise((resolve) => setTimeout(resolve, waitMs));
+    }
 
     if (response.status >= 400) {
       const detail =
@@ -173,6 +184,19 @@ async function fetchActivityIntervals(apiKey, activityId) {
   return result;
 }
 
+/** Flux seconde par seconde d'une activité (ex: time, velocity_smooth, ga_velocity), indexés par type.
+ * Non mis en cache ici (volumineux) : l'appelant met en cache ce qu'il en dérive. */
+async function fetchActivityStreams(apiKey, activityId, types) {
+  const result = await intervalsApiRequest('GET', `/activity/${activityId}/streams.json`, apiKey, {
+    params: { types: types.join(',') },
+  });
+  const byType = {};
+  for (const st of Array.isArray(result) ? result : []) {
+    if (st && st.type && Array.isArray(st.data)) byType[st.type] = st.data;
+  }
+  return byType;
+}
+
 /** Récupère le profil de l'athlète (contient notamment `icu_weight`, en kg). */
 async function fetchAthleteProfile(apiKey, athleteId = '0') {
   const cacheKey = ['athlete-profile', apiKey, athleteId];
@@ -209,6 +233,7 @@ module.exports = {
   fetchWorkoutFolders,
   fetchWorkoutLibrary,
   fetchActivityIntervals,
+  fetchActivityStreams,
   fetchAthleteProfile,
   fetchWellness,
 };

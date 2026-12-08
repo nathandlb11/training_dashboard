@@ -7,6 +7,7 @@ const { addDaysIso, todayIso } = require('../src/dateUtils');
 const { fetchIntervalsEvents } = require('../src/intervalsApi');
 const { prepareActivities, collectZoneIds, normalizeZoneTimes } = require('../src/calculations');
 const { rowsToCsv } = require('../src/csvExport');
+const { resolveAthleteId } = require('../src/athleteSelection');
 
 const router = express.Router();
 
@@ -59,6 +60,8 @@ router.get('/dashboard', async (req, res) => {
 
   try {
     athletes = await getAthleteOptions(apiKey);
+    // Athlète de l'URL, sinon celui mémorisé (cookie) : la page est rendue directement pour lui.
+    params.athleteId = resolveAthleteId(req, athletes);
     data = await buildDashboardData({ apiKey, ...params });
   } catch (e) {
     error = e.message;
