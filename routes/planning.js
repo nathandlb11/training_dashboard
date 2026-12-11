@@ -94,8 +94,8 @@ router.get('/api/planning/activity/:id/intervals', async (req, res) => {
 
   try {
     const { athleteId = '0', sportKey } = req.query;
-    const intervals = await getActivityIntervals(apiKey, req.params.id, { athleteId, sportKey });
-    res.json({ intervals });
+    const { intervals, zones } = await getActivityIntervals(apiKey, req.params.id, { athleteId, sportKey });
+    res.json({ intervals, zones });
   } catch (e) {
     res.status(500).json({ error: e.message });
   }

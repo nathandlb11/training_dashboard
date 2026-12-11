@@ -8,6 +8,7 @@ const express = require('express');
 
 const dashboardRoutes = require('./routes/dashboard');
 const planningRoutes = require('./routes/planning');
+const athleteRoutes = require('./routes/athlete');
 
 const app = express();
 
@@ -130,9 +131,13 @@ app.post('/logout', (req, res) => {
 app.get('/', requireDashboardAuth, (req, res) => res.redirect('/dashboard'));
 app.get('/dashboard', requireDashboardAuth);
 app.get('/planning', requireDashboardAuth);
+app.get('/athlete', requireDashboardAuth);
+// Réglages de l'athlète : l'API peut modifier son profil Intervals.icu, elle exige donc la session.
+app.use('/api/athlete', requireDashboardAuth);
 
 app.use(dashboardRoutes);
 app.use(planningRoutes);
+app.use(athleteRoutes);
 
 app.use((req, res) => {
   res.status(404).send('Page introuvable.');

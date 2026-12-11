@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <%- include('partials/head', { pageTitle: 'Athlète — Training Load Dashboard' }) %>
+</head>
+<body>
+  <%- include('partials/nav') %>
+
+  <main class="athlete-page">
+    <% if (apiKeyMissing) { %>
+      <div class="alert alert-info" style="margin-top:20px;">
+        Renseigne <code>INTERVALS_API_KEY</code> dans le fichier <code>.env</code> à la racine du projet, puis redémarre le serveur.
+      </div>
+    <% } else { %>
+      <% if (error) { %><div class="alert alert-error" style="margin-top:12px;"><%= error %></div><% } %>
+
+      <div class="athlete-head">
+        <div>
+          <h2 class="athlete-title">Athlète</h2>
+          <p class="caption" id="athleteMeta" style="margin:2px 0 0;">Chargement des réglages…</p>
+        </div>
+        <div class="segmented" id="viewSwitch" role="tablist">
+          <button type="button" class="active" data-view="settings">Paramètres</button>
+          <button type="button" data-view="tests">Tests</button>
+        </div>
+      </div>
+
+      <!-- ── Paramètres ─────────────────────────────────────────── -->
+      <section id="settingsView">
+        <div class="athlete-toolbar">
+          <div class="segmented" id="sportSwitch">
+            <button type="button" class="active" data-sport="run">🏃 Course à pied</button>
+            <button type="button" data-sport="ride">🚴 Vélo</button>
+          </div>
+          <p class="caption" style="margin:0;">Réglages enregistrés sur Intervals.icu : ils servent aussi aux calculs de zones de l'appli.</p>
+        </div>
+        <div id="settingsBody"><p class="caption">Chargement…</p></div>
+      </section>
+
+      <!-- ── Tests ──────────────────────────────────────────────── -->
+      <section id="testsView" style="display:none;">
+        <div class="card">
+          <div class="card-head">
+            <h3 class="card-title">Données terrain</h3>
+            <div class="athlete-inline">
+              <div class="segmented" id="fieldSport">
+                <button type="button" class="active" data-sport="run">🏃 CAP</button>
+                <button type="button" data-sport="ride">🚴 Vélo</button>
+              </div>
+              <select id="fieldPeriod" aria-label="Période">
+                <option value="42d">6 semaines</option>
+                <option value="90d" selected>3 mois</option>
+                <option value="180d">6 mois</option>
+                <option value="1y">1 an</option>
+              </select>
+              <label class="athlete-check" id="fieldGapWrap"><input type="checkbox" id="fieldGap" checked /> VAP</label>
+            </div>
+          </div>
+          <p class="caption" style="margin:0 0 10px;">Records de la période (Intervals.icu) et estimations qui en découlent. Fiables seulement si la période contient de vrais efforts maximaux (course, test).</p>
+          <div id="fieldBody"><p class="caption">Chargement…</p></div>
+        </div>
+
+        <div class="athlete-grid">
+          <div class="card">
+            <h3 class="card-title">🏃 Test de performance (VDOT)</h3>
+            <p class="caption" style="margin:0 0 10px;">Une performance récente donne le VDOT (Daniels &amp; Gilbert), l'allure seuil (88 % du VDOT), la VMA et les allures de répétition (méthode Bakken).</p>
+            <div class="athlete-form-row">
+              <div class="field"><label for="vdotFormat">Format</label>
+                <select id="vdotFormat">
+                  <option value="halfcooper">Demi-Cooper (6 min)</option>
+                  <option value="cooper">Cooper (12 min)</option>
+                  <option value="5000" selected>5 km</option>
+                  <option value="10000">10 km</option>
+                  <option value="21097.5">Semi-marathon</option>
+                  <option value="42195">Marathon</option>
+                  <option value="custom">Distance libre</option>
+                </select>
+              </div>
+              <div class="field" id="vdotDistField"><label for="vdotDist">Distance (m)</label><input type="number" id="vdotDist" min="100" step="10" placeholder="ex. 1650" /></div>
+              <div class="field" id="vdotTimeField"><label for="vdotTime">Temps (h:mm:ss)</label><input type="text" id="vdotTime" placeholder="ex. 20:30" /></div>
+            </div>
+            <div id="vdotResult"></div>
+          </div>
+
+          <div class="card">
+            <h3 class="card-title">🏃 Test 30 min (Friel)</h3>
+            <p class="caption" style="margin:0 0 10px;">30 min seul à fond sur le plat. Allure seuil ≈ allure moyenne du test ; FC seuil = FC moyenne des 20 dernières minutes.</p>
+            <div class="athlete-form-row">
+              <div class="field"><label for="t30Dist">Distance en 30 min (m)</label><input type="number" id="t30Dist" min="1000" step="10" placeholder="ex. 7200" /></div>
+              <div class="field"><label for="t30Hr">FC moy. 20 dernières min</label><input type="number" id="t30Hr" min="80" max="230" placeholder="ex. 172" /></div>
+            </div>
+            <div id="t30Result"></div>
+          </div>
+
+          <div class="card">
+            <h3 class="card-title">🚴 Test vélo</h3>
+            <div class="segmented" id="bikeTestSwitch" style="margin-bottom:10px;">
+              <button type="button" class="active" data-test="20">Test 20 min</button>
+              <button type="button" data-test="ramp">Test rampe</button>
+            </div>
+            <div id="bike20">
+              <p class="caption" style="margin:0 0 10px;">20 min à fond après échauffement. FTP = 95 % de la puissance moyenne ; FC seuil = 95 % de la FC moyenne (Friel).</p>
+              <div class="athlete-form-row">
+                <div class="field"><label for="b20W">Puissance moy. (W)</label><input type="number" id="b20W" min="50" max="700" placeholder="ex. 270" /></div>
+                <div class="field"><label for="b20Hr">FC moyenne</label><input type="number" id="b20Hr" min="80" max="230" placeholder="ex. 168" /></div>
+              </div>
+            </div>
+            <div id="bikeRamp" style="display:none;">
+              <p class="caption" style="margin:0 0 10px;">Paliers de 1 min jusqu'à épuisement. FTP ≈ 75 % de la puissance de la meilleure minute (dernier palier complet).</p>
+              <div class="athlete-form-row">
+                <div class="field"><label for="rampW">Meilleure minute (W)</label><input type="number" id="rampW" min="80" max="900" placeholder="ex. 340" /></div>
+              </div>
+            </div>
+            <div id="bikeResult"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Barre d'enregistrement (modifications en attente) -->
+      <div id="saveBar" class="pending-banner athlete-savebar" style="display:none;">
+        <span id="saveCount"></span>
+        <div style="display:flex;gap:8px;align-items:center;">
+          <button class="btn-ghost" id="discardBtn">Annuler les modifications</button>
+          <button id="saveBtn">Enregistrer sur Intervals.icu</button>
+        </div>
+      </div>
+
+      <div id="athleteToast" class="athlete-toast" style="display:none;"></div>
+
+      <!-- Confirmation avant écriture sur Intervals.icu -->
+      <div id="confirmModal" class="modal-overlay">
+        <div class="modal-dialog" style="width:min(92vw, 620px);">
+          <p class="modal-title">Enregistrer sur Intervals.icu</p>
+          <div id="confirmBody"></div>
+          <p class="caption" style="margin-top:10px;">Les réglages de l'athlète sur Intervals.icu seront modifiés. Les activités déjà analysées gardent les seuils en vigueur à leur date ; les nouveaux s'appliquent aux prochaines.</p>
+          <div class="modal-actions">
+            <button class="btn-ghost" id="confirmCancel">Annuler</button>
+            <button id="confirmOk">✅ Confirmer l'enregistrement</button>
+          </div>
+        </div>
+      </div>
+
+      <script>
+        window.__ATHLETE_BOOTSTRAP__ = <%- JSON.stringify({ athleteId }) %>;
+      </script>
+      <script src="/vendor/athleteCalc.js"></script>
+      <script src="/js/athlete.js?v=<%= Date.now() %>"></script>
+    <% } %>
+  </main>
+</body>
+</html>

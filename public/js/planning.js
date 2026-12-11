@@ -10,7 +10,7 @@
     if (el) el.innerHTML = `<div class="alert alert-error" style="margin:10px;font-size:0.8rem;">JS Error: ${e.message}<br>${e.filename}:${e.lineno}</div>`;
   });
 
-  const { fmtMinutes, fmtTime, parseDescriptionDurationMinutes, parseDescriptionSteps } = Format;
+  const { fmtMinutes, fmtTime, parseDescriptionDurationMinutes } = Format;
 
   // ── Helpers ────────────────────────────────────────────────────
   const todayIso = () => new Date().toISOString().slice(0, 10);
@@ -71,7 +71,8 @@
   // séances décrites en texte (en attente / modifiées), classées par le serveur et mises en cache.
   let zoneHistory = null; // { semaine: [EF, grise, sub-seuil, VO2] }
   const zoneTextCache = new Map(); // `${athleteId}|${type}|${description}` -> { sport, minutes } | null
-  const zoneTextInFlight = new Set();
+  const zoneTextInFlight = new Set(); // clés à envoyer au prochain lot
+  const zoneTextSending = new Set(); // clés déjà parties dans un lot dont la réponse n'est pas revenue
   let zoneClassifyTimer = null;
   let zoneChart = null;
   let qualityLineHidden = localStorage.getItem('planning.qualityLineHidden') === '1';
@@ -92,8 +93,12 @@
   let pendingEdits = {}; // eventId (string) -> { date, name, type, description, moving_time, rpe, qualityKind, qualityParams }
   let pendingDeletes = new Set(); // Set<eventId (string)>
   let weekPlanState = {}; // weekIso -> { planningType, nRun, nBike, nStrength }
-  let recapActivityId = null; // id de l'activité réelle affichée dans le récap ouvert (pour "Analyse avancée")
-  let recapSportKey = null; // 'Run' | 'Ride' | null (sport supporté par l'analyse avancée)
+  let editingType = null; // sport de la séance en cours d'édition (zones de la description)
+  // Séance copiée (copier / coller dans le calendrier) : { name, type, description, moving_time, rpe }.
+  // Reste disponible après un collage pour pouvoir la coller sur plusieurs jours.
+  let copiedSession = null;
+  let hoveredChip = null; // carte de séance survolée (raccourci ⌘C / Ctrl+C)
+  let hoveredDate = null; // jour survolé (raccourci ⌘V / Ctrl+V)
 
   const monthKey = (y, m) => `${y}-${String(m).padStart(2, '0')}`;
 
@@ -148,7 +153,7 @@
     editName: $('editName'),
     editRpe: $('editRpe'),
     editDescription: $('editDescription'),
-    editStepChart: $('editStepChart'),
+    editZoneBlock: $('editZoneBlock'),
     editComputedInfo: $('editComputedInfo'),
     editRealNotice: $('editRealNotice'),
     editSave: $('editSave'),
@@ -170,11 +175,9 @@
     recapTitle: $('recapTitle'),
     recapBody: $('recapBody'),
     recapClose: $('recapClose'),
-    recapAdvancedBtn: $('recapAdvancedBtn'),
-    intervalsModal: $('intervalsModal'),
-    intervalsTitle: $('intervalsTitle'),
-    intervalsBody: $('intervalsBody'),
-    intervalsClose: $('intervalsClose'),
+    clipboardBar: $('clipboardBar'),
+    clipboardLabel: $('clipboardLabel'),
+    clipboardClear: $('clipboardClear'),
   };
 
   // ── Library ────────────────────────────────────────────────────
@@ -336,6 +339,7 @@
         ${daySessions.map((s) => sessionChipHtml(s, 'real')).join('')}
         ${dayPending.map((s) => sessionChipHtml(s, 'pending')).join('')}
         ${!isPast && inMonth ? `<button class="plan-add-session" data-date="${date}">+<span class="plan-add-label"> Séance</span></button>` : ''}
+        ${!isPast && inMonth && copiedSession ? `<button class="plan-paste-session" data-date="${date}" title="Coller « ${escHtml(copiedSession.name)} »">📋<span class="plan-add-label"> Coller</span></button>` : ''}
       </div>
     </div>`;
   }
@@ -395,12 +399,15 @@
     const dur = durMin ? fmtMinutes(durMin) : (s.temps || '');
     if (mode === 'pending') {
       const load = Math.round(pendingLoad(s));
+      const zoneBar = chipZoneBarHtml(zoneSportSupported(s.type) ? zonesFromText(s.type, s.description) : null);
       return `<div class="session-chip pending" draggable="true" data-pending-id="${escHtml(s.id)}" title="${name} · Glisser pour déplacer · cliquer pour modifier">
         <span class="chip-icon">${icon}</span><span class="chip-name">${name}</span>
         ${s.qualityKind ? `<span class="chip-quality">${escHtml(s.qualityKind)}</span>` : ''}
         ${dur ? `<span class="chip-dur">${dur}</span>` : ''}
         <span class="chip-load">${load}</span>
+        <button class="chip-copy" title="Copier (⌘C au survol)">⧉</button>
         <button class="chip-remove" title="Supprimer">✕</button>
+        ${zoneBar}
       </div>`;
     }
     const load = realSessionLoad(s, durMin);
@@ -424,14 +431,27 @@
     const clickHint = isExtra || isPastRealized ? 'cliquer pour voir le détail' : 'cliquer pour modifier';
     const dragHint = draggable ? 'Glisser pour déplacer · ' : '';
     const removeHint = isExtra ? '' : ` · ✕ pour ${s.toDelete ? 'annuler la suppression' : 'supprimer'} (confirmation demandée avant envoi)`;
+    const isPlannedAhead = s.status === 'upcoming' || s.status === 'today';
+    const zoneBar = isPlannedAhead && !s.toDelete ? chipZoneBarHtml(plannedZonesForReal(s)) : '';
     const removeBtn = isExtra ? '' : `<button class="chip-remove" title="${s.toDelete ? 'Annuler la suppression' : 'Supprimer'}">${s.toDelete ? '↺' : '✕'}</button>`;
     return `<div class="${cls}" draggable="${draggable}" data-event-id="${escHtml(s.id)}" data-status="${s.status || ''}" title="${name}${statusLabel} · ${dragHint}${clickHint}${removeHint}">
       <span class="chip-icon">${icon}</span><span class="chip-name">${name}</span>
       ${dur ? `<span class="chip-dur">${dur}</span>` : ''}
       ${load != null ? `<span class="chip-load">${load}</span>` : ''}
       ${pct != null ? `<span class="chip-pct ${pctCls}">${pct}%</span>` : ''}
+      ${isExtra ? '' : '<button class="chip-copy" title="Copier (⌘C au survol)">⧉</button>'}
       ${removeBtn}
+      ${zoneBar}
     </div>`;
+  }
+
+  /** Mini-barre de répartition par zone en bas d'une carte de séance planifiée. */
+  function chipZoneBarHtml(zones) {
+    if (!zones || !zones.minutes || !zones.minutes.some((m) => m > 0)) return '';
+    const label = ZONE_NAMES.map((n, i) => (zones.minutes[i] >= 0.5 ? `${n} ${fmtZoneMin(zones.minutes[i])}` : null)).filter(Boolean).join(' · ');
+    return `<div class="chip-zonebar" title="${escHtml(label)}">${zones.minutes
+      .map((m, i) => (m > 0 ? `<span style="flex:${m};background:${ZONE_COLORS[i]}"></span>` : ''))
+      .join('')}</div>`;
   }
 
   /** Toutes les séances réelles (Intervals.icu) actuellement en cache, tous mois confondus, dédupliquées par id (au cas où deux mois en cache se chevaucheraient). */
@@ -547,6 +567,54 @@
     refreshAll();
   }
 
+  // ── Copier / coller une séance ──
+  /** Contenu prévu d'une carte du calendrier (séance en attente, ou séance Intervals.icu avec sa
+   * modification en attente appliquée). Les séances réalisées sont copiées telles que prévues. */
+  function sessionContentFromChip(chip) {
+    if (chip.dataset.pendingId) {
+      const p = pendingSessions.find((x) => x.id === chip.dataset.pendingId);
+      return p ? { name: p.name, type: p.type, description: p.description, moving_time: p.moving_time, rpe: p.rpe } : null;
+    }
+    if (!chip.dataset.eventId) return null;
+    const original = findRealSessionById(chip.dataset.eventId);
+    if (!original || original.status === 'extra') return null;
+    const s = { ...original, ...(pendingEdits[String(original.id)] || {}) };
+    return {
+      name: s.name || 'Séance',
+      type: s.type || 'Run',
+      description: s.description || '',
+      moving_time: s.moving_time || s.movingTime || 0,
+      rpe: s.rpe || 3,
+    };
+  }
+
+  function copySessionFromChip(chip) {
+    const content = sessionContentFromChip(chip);
+    if (!content) return;
+    copiedSession = content;
+    updateClipboardBar();
+    renderMonthCalendar();
+  }
+
+  function pasteSession(date) {
+    if (!copiedSession || !date || date < todayIso()) return;
+    addPendingSession(date, copiedSession);
+  }
+
+  function clearCopiedSession() {
+    copiedSession = null;
+    updateClipboardBar();
+    renderMonthCalendar();
+  }
+
+  function updateClipboardBar() {
+    if (!el.clipboardBar) return;
+    el.clipboardBar.style.display = copiedSession ? 'flex' : 'none';
+    if (copiedSession) {
+      el.clipboardLabel.textContent = `${sportIcon(copiedSession.type)} « ${copiedSession.name} » copiée — 📋 Coller sur un jour (ou ⌘V au survol) · Échap pour vider`;
+    }
+  }
+
   function addManualPlanSession(date) {
     const id = `pending-${Date.now()}-${Math.random().toString(36).slice(2)}`;
     pendingSessions.push({ id, date, name: 'Séance libre', type: 'Run', description: '- Séance libre 45m', moving_time: 45 * 60, rpe: 3 });
@@ -556,32 +624,138 @@
 
   // ── Édition d'une séance : titre / RPE / description uniquement — la durée (et donc la charge
   // Foster) est toujours dérivée automatiquement de la description, seule source de vérité. ──
-  /** Couleur d'une étape selon son intensité moyenne (% LTHR/FTP/Pace...), même échelle que les zones classiques. */
-  function stepBarColor(avgPct) {
-    if (avgPct == null) return '#cbd5e1';
-    if (avgPct < 65) return '#38bdf8';
-    if (avgPct < 85) return '#22c55e';
-    if (avgPct < 95) return '#eab308';
-    if (avgPct < 101) return '#f97316';
-    return '#ef4444';
+  // ── Temps par zone (4 zones de l'athlète : EF / zone grise / sub-seuil / VO2) ──
+  // Mêmes zones et couleurs que le graphique "Travail par zone" ; bornes calculées côté serveur à
+  // partir de l'allure seuil (CAP) ou de la FTP (vélo) de l'athlète.
+  const zoneSportSupported = (type) => ['Run', 'Ride'].includes(SPORT_TYPE_MAP[type] || type);
+  const fmtZoneMin = (m) => (m >= 60 ? fmtMinutes(m) : `${Math.round(m)}min`);
+
+  /** Barre 100 % empilée des minutes par zone. */
+  function zoneStackHtml(minutes) {
+    const total = minutes.reduce((a, b) => a + b, 0);
+    if (!(total > 0)) return '<div class="zone-stack empty"></div>';
+    return `<div class="zone-stack">${minutes
+      .map((m, i) => (m > 0
+        ? `<span style="flex:${m};background:${ZONE_COLORS[i]}" title="${ZONE_NAMES[i]} : ${fmtZoneMin(m)} (${Math.round((m / total) * 100)} %)"></span>`
+        : ''))
+      .join('')}</div>`;
   }
 
-  /** Petit schéma en barres de la séance (largeur = durée, hauteur/couleur = % d'intensité prévu), déplié à partir de la description. Injecté dans #editStepChart, qui porte déjà la classe .step-chart (conteneur flex) — ne PAS re-envelopper dans un second .step-chart, sinon les barres deviennent flex-items d'un div sans largeur propre et leurs % s'effondrent. */
-  function stepChartHtml(steps) {
-    if (!steps.length) return '<p class="step-chart-empty">Aucune étape reconnue dans la description.</p>';
-    const totalMin = steps.reduce((sum, st) => sum + st.durationMin, 0) || 1;
-    const maxPct = steps.reduce((m, st) => Math.max(m, st.highPct ?? st.lowPct ?? 0), 100);
-    const chartMax = Math.max(120, Math.ceil((maxPct + 10) / 10) * 10);
-    return steps
+  /** Déroulé d'une séance planifiée : une barre par étape, largeur = durée, hauteur/couleur = zone. */
+  function zoneProfileHtml(steps) {
+    const total = steps.reduce((a, st) => a + st.min, 0);
+    if (!(total > 0)) return '';
+    return `<div class="zone-profile">${steps
+      .map((st) => `<span style="flex:${st.min};height:${40 + st.zone * 20}%;background:${ZONE_COLORS[st.zone]}" title="${ZONE_NAMES[st.zone]} · ${fmtZoneMin(st.min)}"></span>`)
+      .join('')}</div>`;
+  }
+
+  /**
+   * Bloc "Temps par zone". `planned` / `realized` : minutes [4] ou null. Avec les deux : barres
+   * prévu/réalisé + écart par zone ; avec un seul : durée et % par zone.
+   */
+  /** Déroulé chronologique sur une échelle commune (`scaleMin`) pour comparer prévu et réalisé :
+   * un segment par étape / intervalle (zone null = intervalle sans allure ni puissance exploitable). */
+  function zoneTimelineHtml(steps, scaleMin) {
+    const total = steps.reduce((a, st) => a + st.min, 0);
+    if (!(total > 0)) return '<div class="zone-timeline"></div>';
+    const segs = steps
       .map((st) => {
-        const widthPct = (st.durationMin / totalMin) * 100;
-        const avgPct = st.lowPct != null ? (st.lowPct + st.highPct) / 2 : null;
-        const heightPct = avgPct != null ? Math.max(8, Math.min(100, (avgPct / chartMax) * 100)) : 18;
-        const pctLabel = st.lowPct != null ? `${st.lowPct}-${st.highPct}%${st.zone ? ' ' + st.zone : ''}` : (st.zone || 'Repos');
-        const title = `${st.label ? st.label + ' · ' : ''}${fmtMinutes(st.durationMin)} · ${pctLabel}`;
-        return `<div class="step-bar" style="width:${widthPct}%;height:${heightPct}%;background:${stepBarColor(avgPct)};" title="${escHtml(title)}"></div>`;
+        const color = st.zone != null ? ZONE_COLORS[st.zone] : 'var(--border)';
+        const name = st.zone != null ? ZONE_NAMES[st.zone] : 'Sans zone';
+        return `<span style="flex:${st.min};height:${st.zone != null ? 40 + st.zone * 20 : 25}%;background:${color}" title="${escHtml(st.label ? st.label + ' · ' : '')}${name} · ${fmtZoneMin(st.min)}"></span>`;
       })
       .join('');
+    return `<div class="zone-timeline"><div class="zone-timeline-inner" style="width:${Math.min(100, (total / scaleMin) * 100)}%">${segs}</div></div>`;
+  }
+
+  /**
+   * Bloc "Temps par zone". `planned` / `realized` : minutes [4] ou null. `plannedSteps` /
+   * `realizedSteps` ([{ zone, min }]) : déroulé de la séance (étapes prévues, intervalles réalisés),
+   * affiché à la place de la barre empilée correspondante quand il est connu.
+   */
+  function zoneBlockHtml({ planned, realized, steps, realizedSteps, ref, bounds, sport, note }) {
+    const both = planned && realized;
+    const totalOf = (arr) => (arr ? arr.reduce((a, b) => a + b, 0) : 0);
+    const main = realized || planned;
+    const mainTotal = totalOf(main);
+    const stackRow = (label, arr) => `<div class="zone-stack-row"><span class="zone-stack-label">${label}</span>${zoneStackHtml(arr)}<span class="zone-stack-total">${fmtZoneMin(totalOf(arr))}</span></div>`;
+    // Analyse d'une séance réalisée : déroulés prévu / réalisé alignés sur la même échelle de temps.
+    const hasTimelines = realized && ((steps && steps.length) || (realizedSteps && realizedSteps.length));
+    const stepsTotal = (arr) => (arr ? arr.reduce((a, st) => a + st.min, 0) : 0);
+    const scale = Math.max(stepsTotal(steps), stepsTotal(realizedSteps), 1);
+    const timelineRow = (label, st, arr) => (st && st.length
+      ? `<div class="zone-stack-row"><span class="zone-stack-label">${label}</span>${zoneTimelineHtml(st, scale)}<span class="zone-stack-total">${fmtZoneMin(stepsTotal(st))}</span></div>`
+      : stackRow(label, arr));
+
+    const headers = both ? ['Zone', 'Bornes', 'Prévu', 'Réalisé', 'Écart'] : ['Zone', 'Bornes', 'Durée', '%'];
+    const rows = ZONE_NAMES.map((name, i) => {
+      const cells = [
+        `<span class="zone-dot" style="background:${ZONE_COLORS[i]}"></span>${name}`,
+        bounds && bounds[i] ? `<span class="caption">${escHtml(bounds[i])}</span>` : '–',
+      ];
+      if (both) {
+        const diff = Math.round(realized[i] - planned[i]);
+        cells.push(fmtZoneMin(planned[i]), fmtZoneMin(realized[i]), diff === 0 ? '=' : `${diff > 0 ? '+' : '−'}${fmtZoneMin(Math.abs(diff))}`);
+      } else {
+        cells.push(fmtZoneMin(main[i]), mainTotal > 0 ? `${Math.round((main[i] / mainTotal) * 100)} %` : '–');
+      }
+      const empty = both ? planned[i] < 0.5 && realized[i] < 0.5 : main[i] < 0.5;
+      return `<tr${empty ? ' class="zone-row-empty"' : ''}>${cells.map((c) => `<td>${c}</td>`).join('')}</tr>`;
+    }).join('');
+
+    const meta = [sport, ref].filter(Boolean).map(escHtml).join(' · ');
+    return `<div class="zone-block">
+      <div class="zone-block-head"><h4>Temps par zone</h4>${meta ? `<span class="caption">${meta}</span>` : ''}</div>
+      ${hasTimelines
+        ? `${planned ? timelineRow('Prévu', steps, planned) : ''}${timelineRow('Réalisé', realizedSteps, realized)}`
+        : `${steps && steps.length ? zoneProfileHtml(steps) : ''}${planned ? stackRow('Prévu', planned) : ''}${realized ? stackRow('Réalisé', realized) : ''}`}
+      <table class="zone-table"><thead><tr>${headers.map((h) => `<th>${h}</th>`).join('')}</tr></thead><tbody>${rows}</tbody></table>
+      ${note ? `<p class="caption" style="margin:4px 0 0;">${note}</p>` : ''}
+    </div>`;
+  }
+
+  /** Zones prévues d'une séance réelle à venir (modification en attente appliquée) : celles du
+   * workout_doc Intervals.icu si la description n'a pas changé, sinon déduites de la description. */
+  function plannedZonesForReal(s) {
+    if (!s.edited) return s.zones;
+    const original = findRealSessionById(s.id);
+    if (original && s.description === (original.description || '') && s.type === original.type) return original.zones;
+    return zoneSportSupported(s.type) ? zonesFromText(s.type, s.description) : null;
+  }
+
+  /** Zones de la description en cours d'édition : undefined = calcul en cours, null = aucune. */
+  function editZonesData() {
+    const desc = el.editDescription.value;
+    if (!zoneSportSupported(editingType)) return null;
+    if (editingRealId) {
+      const original = findRealSessionById(editingRealId);
+      if (original && desc === (original.description || '') && editingType === original.type && original.zones) return original.zones;
+    }
+    return zonesFromText(editingType, desc);
+  }
+
+  function updateEditZones() {
+    if (!el.editZoneBlock) return;
+    const z = editZonesData();
+    if (z === undefined) {
+      if (!el.editZoneBlock.innerHTML) el.editZoneBlock.innerHTML = '<p class="caption">Calcul des zones…</p>';
+      return;
+    }
+    if (!z) {
+      el.editZoneBlock.innerHTML = zoneSportSupported(editingType)
+        ? '<p class="caption">Aucune étape reconnue dans la description.</p>'
+        : '<p class="caption">Répartition par zone disponible pour la course à pied et le vélo.</p>';
+      return;
+    }
+    el.editZoneBlock.innerHTML = zoneBlockHtml({
+      planned: z.minutes,
+      steps: z.steps,
+      ref: z.ref,
+      bounds: z.bounds,
+      sport: z.sport,
+      note: z.ref ? '' : 'Allure seuil / FTP non renseignée sur Intervals.icu : étapes sans cible classées en EF.',
+    });
   }
 
   /** Affiche en direct la durée/charge estimées + le schéma d'intensité, à partir de la description + RPE saisis. */
@@ -591,7 +765,7 @@
     el.editComputedInfo.textContent = minutes > 0
       ? `Durée : ${fmtMinutes(minutes)} · Charge Foster : ${Math.round(minutes * rpe)}`
       : '⚠ Aucune durée reconnue dans la description — la durée précédente sera conservée.';
-    if (el.editStepChart) el.editStepChart.innerHTML = stepChartHtml(parseDescriptionSteps(el.editDescription.value));
+    updateEditZones();
   }
 
   function fillEditForm(p) {
@@ -606,6 +780,8 @@
     if (!p) return;
     editingPendingId = pendingId;
     editingRealId = null;
+    editingType = p.type;
+    if (el.editZoneBlock) el.editZoneBlock.innerHTML = '';
     fillEditForm(p);
     el.editRealNotice.style.display = 'none';
     el.editModal.style.display = 'flex';
@@ -626,6 +802,8 @@
       rpe: original.rpe || 3,
       description: original.description || '',
     };
+    editingType = (staged && staged.type) || base.type;
+    if (el.editZoneBlock) el.editZoneBlock.innerHTML = '';
     fillEditForm(staged || base);
     el.editRealNotice.style.display = 'block';
     el.editModal.style.display = 'flex';
@@ -677,10 +855,13 @@
     return allRealSessionsInCache().find((s) => String(s.id) === String(id));
   }
 
-  // ── Récap d'une séance passée (réalisée, manquée ou hors plan) ──
-  function recapRow(label, value) {
+  // ── Fenêtre d'une séance passée (réalisée, manquée ou hors plan) : métriques de base, puis
+  // analyse avancée (temps par zone prévu / réalisé + détail par intervalle) chargée dans la foulée. ──
+  let recapGen = 0; // une analyse encore en chargement est ignorée si une autre séance a été ouverte
+
+  function metricTile(label, value, sub) {
     if (value == null || value === '') return '';
-    return `<div class="recap-row"><span class="recap-label">${label}</span><span class="recap-value">${value}</span></div>`;
+    return `<div class="metric-tile"><span class="metric-label">${label}</span><span class="metric-value">${value}</span>${sub ? `<span class="metric-sub">${sub}</span>` : ''}</div>`;
   }
 
   function openRecapModal(id) {
@@ -705,64 +886,84 @@
       html += `<p class="pill pill-green">Réalisée${pctSpan}</p>`;
     }
 
-    if (isExtra) {
-      html += `<div class="recap-section"><h4>Charge réelle</h4>
-        ${recapRow('Charge Foster', s.realLoad)}
-        ${recapRow('RPE réel', s.realRpe)}
-      </div>`;
+    let tiles = '';
+    if (isMissed) {
+      tiles += metricTile('Charge prévue', s.plannedLoad);
+      tiles += metricTile('RPE prévu', s.rpe);
     } else {
-      const pctCls = completionColorClass(s.completionPct);
-      html += `<div class="recap-section"><h4>Charge prévue vs réelle</h4>
-        ${recapRow('Charge Foster', `${s.plannedLoad ?? '–'} prévue → ${isMissed ? '–' : (s.realLoad ?? '–')} réelle`)}
-        ${recapRow('RPE', `${s.rpe ?? '–'} prévu → ${isMissed ? '–' : (s.realRpe ?? '–')} réel`)}
-        ${!isMissed && s.completionPct != null ? recapRow('% de complétion', `<span class="chip-pct ${pctCls}">${s.completionPct}%</span>`) : ''}
-      </div>`;
+      tiles += metricTile('Temps', s.realMovingTime ? fmtTime(s.realMovingTime) : null);
+      tiles += metricTile('Distance', s.realDistanceM ? `${(s.realDistanceM / 1000).toFixed(1)} km` : null);
+      tiles += metricTile('D+', s.realElevationM ? `${Math.round(s.realElevationM)} m` : null);
+      if (isBike) {
+        tiles += metricTile('Puissance moy.', s.realAvgWatts != null ? `${s.realAvgWatts} W` : null);
+        tiles += metricTile('Puissance norm.', s.realNormPower != null ? `${s.realNormPower} W` : null);
+      } else {
+        tiles += metricTile('Allure moy.', fmtPaceFromSpeed(s.realAvgSpeedMs));
+        tiles += metricTile('Puissance moy.', s.realAvgWatts != null ? `${s.realAvgWatts} W` : null);
+      }
+      tiles += metricTile('Charge Foster', s.realLoad ?? '–', isExtra ? null : `prévue ${s.plannedLoad ?? '–'}`);
+      tiles += metricTile('RPE', s.realRpe ?? '–', isExtra ? null : `prévu ${s.rpe ?? '–'}`);
     }
+    html += `<div class="metric-grid">${tiles}</div>`;
+    if (!isMissed && s.realNote) html += `<p class="recap-note">${escHtml(s.realNote)}</p>`;
+    if (isMissed) html += `<p class="caption">Aucune activité réelle enregistrée pour cette séance.</p>`;
 
-    if (!isMissed) {
-      html += `<div class="recap-section"><h4>Statistiques</h4>
-        ${recapRow('Temps', s.realMovingTime ? fmtTime(s.realMovingTime) : null)}
-        ${recapRow('Distance', s.realDistanceM ? `${(s.realDistanceM / 1000).toFixed(1)} km` : null)}
-        ${recapRow('D+', s.realElevationM ? `${Math.round(s.realElevationM)} m` : null)}
-        ${isBike
-          ? `${recapRow('Puissance moyenne', s.realAvgWatts != null ? `${s.realAvgWatts} W` : null)}${recapRow('Puissance normalisée', s.realNormPower != null ? `${s.realNormPower} W` : null)}`
-          : `${recapRow('Allure moyenne', fmtPaceFromSpeed(s.realAvgSpeedMs))}${recapRow('Puissance moyenne', s.realAvgWatts != null ? `${s.realAvgWatts} W` : null)}`}
-        ${recapRow("Note de l'athlète", s.realNote ? escHtml(s.realNote) : null)}
-      </div>`;
-    } else {
-      html += `<p class="caption">Aucune activité réelle enregistrée pour cette séance.</p>`;
-    }
+    // Analyse avancée : vraie activité (pas une séance manquée) de course à pied/trail ou de vélo.
+    const activityId = !isMissed && s.activityId != null ? s.activityId : null;
+    const analysisSport = isBike ? 'Ride' : (sportKey === 'Run' ? 'Run' : null);
+    if (activityId && analysisSport) html += `<div id="recapAnalysis"><p class="caption">Chargement de l'analyse…</p></div>`;
 
     el.recapBody.innerHTML = html;
     el.recapModal.style.display = 'flex';
+    const gen = ++recapGen;
+    if (activityId && analysisSport) loadRecapAnalysis(activityId, analysisSport, isExtra ? null : s.zones || null, gen);
+  }
 
-    // "Analyse avancée" par intervalle : uniquement pour une vraie activité (pas une séance manquée)
-    // de type course à pied/trail ou vélo, seuls sports pour lesquels ce détail a du sens ici.
-    recapActivityId = !isMissed && s.activityId != null ? s.activityId : null;
-    recapSportKey = isBike ? 'Ride' : (sportKey === 'Run' ? 'Run' : null);
-    if (el.recapAdvancedBtn) {
-      el.recapAdvancedBtn.style.display = recapActivityId && recapSportKey ? '' : 'none';
-      el.recapAdvancedBtn.dataset.title = el.recapTitle.textContent;
+  async function loadRecapAnalysis(activityId, sportKey, plannedZones, gen) {
+    const target = () => (gen === recapGen ? document.getElementById('recapAnalysis') : null);
+    const athleteAtStart = athleteGen;
+    try {
+      const qs = new URLSearchParams({ athleteId, sportKey }).toString();
+      const res = await fetch(`/api/planning/activity/${encodeURIComponent(activityId)}/intervals?${qs}`);
+      const body = await res.json();
+      if (athleteAtStart !== athleteGen || !target()) return;
+      if (!res.ok) throw new Error(body.error || 'Erreur de chargement.');
+      target().innerHTML = realizedZoneBlockHtml(body.zones, plannedZones, body.intervals)
+        + `<div class="recap-section"><h4>Détail par intervalle</h4><div class="intervals-scroll">${intervalsTableHtml(body.intervals, sportKey)}</div></div>`;
+    } catch (e) {
+      if (target()) target().innerHTML = `<p class="alert alert-error">${escHtml(e.message)}</p>`;
     }
   }
 
   function closeRecapModal() {
+    recapGen++;
     el.recapModal.style.display = 'none';
   }
 
+  // Intervalle vallonné : zone fixée par la VAP ou la puissance plutôt que par l'allure.
+  const ZONE_BASIS_TAG = {
+    gap: ' <span class="caption" title="Intervalle vallonné : zone d\'après la VAP (allure ajustée à la pente)">VAP</span>',
+    watts: ' <span class="caption" title="Intervalle vallonné : zone d\'après la puissance (% FTP course)">W</span>',
+  };
   const INTERVAL_TYPE_CAPTION = (label) => (label ? `<span class="caption">(${escHtml(label)})</span>` : '');
 
-  /** Tableau HTML de l'analyse avancée par intervalle. `sportKey` = 'Ride' masque allure/VAM (sans objet à vélo). */
+  /** Tableau HTML de l'analyse avancée par intervalle. `sportKey` = 'Ride' masque allure/VAM (sans objet à vélo).
+   * Colonne VAP (allure ajustée à la pente) dès qu'un intervalle est vallonné : c'est alors elle (ou la
+   * puissance) qui fixe sa zone, signalée à côté du nom de la zone. */
   function intervalsTableHtml(rows, sportKey) {
     if (!rows || !rows.length) return '<p class="caption">Aucun intervalle détecté pour cette activité.</p>';
     const isBike = sportKey === 'Ride';
+    const withGap = !isBike && rows.some((r) => r.zoneBasis && r.zoneBasis !== 'pace' && r.gapMs);
     const headers = isBike
-      ? ['#', 'Distance', 'Temps', 'D+', 'D-', 'Watts moy.', 'FC moy.', 'FC max']
-      : ['#', 'Distance', 'Temps', 'D+', 'D-', 'Allure', 'VAM', 'Watts moy.', 'FC moy.', 'FC max'];
+      ? ['#', 'Zone', 'Distance', 'Temps', 'D+', 'D-', 'Watts moy.', 'FC moy.', 'FC max']
+      : ['#', 'Zone', 'Distance', 'Temps', 'D+', 'D-', 'Allure', ...(withGap ? ['VAP'] : []), 'VAM', 'Watts moy.', 'FC moy.', 'FC max'];
     const body = rows
       .map((r) => {
         const cells = [
           `${r.index} ${INTERVAL_TYPE_CAPTION(r.typeLabel)}`,
+          r.zone != null
+            ? `<span class="zone-dot" style="background:${ZONE_COLORS[r.zone]}"></span>${ZONE_NAMES[r.zone]}${ZONE_BASIS_TAG[r.zoneBasis] || ''}`
+            : '–',
           r.distanceM ? `${(r.distanceM / 1000).toFixed(2)} km` : '–',
           r.movingTime ? fmtTime(r.movingTime) : '–',
           r.elevationGainM ? `${Math.round(r.elevationGainM)} m` : '–',
@@ -770,6 +971,7 @@
         ];
         if (!isBike) {
           cells.push(fmtPaceFromSpeed(r.avgSpeedMs) || '–');
+          if (withGap) cells.push(fmtPaceFromSpeed(r.gapMs) || '–');
           cells.push(r.vamMh != null ? `${r.vamMh} m/h` : '–');
         }
         cells.push(r.avgWatts != null ? `${r.wattsEstimated ? '~' : ''}${r.avgWatts} W` : '–');
@@ -785,22 +987,28 @@
     return `<table class="intervals-table"><thead><tr>${headers.map((h) => `<th>${h}</th>`).join('')}</tr></thead><tbody>${body}</tbody></table>${footnote}`;
   }
 
-  async function openIntervalsModal(activityId, sportKey, title) {
-    if (!el.intervalsModal) return;
-    el.intervalsTitle.textContent = `Analyse avancée — ${title}`;
-    el.intervalsBody.innerHTML = '<p class="caption">Chargement…</p>';
-    el.intervalsModal.style.display = 'flex';
-    try {
-      const gen = athleteGen;
-      const qs = new URLSearchParams({ athleteId, sportKey: sportKey || '' }).toString();
-      const res = await fetch(`/api/planning/activity/${encodeURIComponent(activityId)}/intervals?${qs}`);
-      const body = await res.json();
-      if (gen !== athleteGen) return;
-      if (!res.ok) throw new Error(body.error || 'Erreur de chargement.');
-      el.intervalsBody.innerHTML = intervalsTableHtml(body.intervals, sportKey);
-    } catch (e) {
-      el.intervalsBody.innerHTML = `<p class="alert alert-error">${escHtml(e.message)}</p>`;
+  /** Bloc "Temps par zone" de l'analyse avancée : réalisé (serveur) comparé au prévu de la séance. */
+  function realizedZoneBlockHtml(zones, plannedZones, intervals) {
+    const planned = plannedZones && plannedZones.minutes ? plannedZones.minutes : null;
+    const plannedSteps = plannedZones && plannedZones.steps ? plannedZones.steps : null;
+    // Déroulé réalisé : un segment par intervalle détecté par Intervals.icu, coloré par sa zone.
+    const realizedSteps = (intervals || [])
+      .filter((r) => r.movingTime > 0)
+      .map((r) => ({ zone: r.zone, min: r.movingTime / 60, label: `#${r.index}${r.typeLabel ? ' ' + r.typeLabel : ''}` }));
+    if (!zones || !zones.minutes) {
+      return planned
+        ? zoneBlockHtml({ planned, steps: plannedSteps, ref: plannedZones.ref, bounds: plannedZones.bounds, sport: plannedZones.sport, note: 'Temps par zone réalisé indisponible pour cette activité.' })
+        : '';
     }
+    const notes = [];
+    if (zones.source === 'approx') {
+      notes.push(zones.sport === 'Vélo' ? 'Réalisé : zones de puissance Intervals.icu redistribuées au prorata.' : 'Réalisé : flux indisponible, zones Intervals.icu redistribuées au prorata.');
+    }
+    if (zones.hillyMin > 0) {
+      notes.push(`Réalisé : allure sur le plat, ${zones.basis === 'watts' ? 'puissance' : 'VAP'} sur les ${fmtZoneMin(zones.hillyMin)} en côte ou descente (pente ≥ 2 %).`);
+    }
+    if (!planned) notes.push('Pas de séance prévue liée : réalisé seul.');
+    return zoneBlockHtml({ planned, realized: zones.minutes, steps: plannedSteps, realizedSteps, ref: zones.ref, bounds: zones.bounds, sport: zones.sport, note: notes.join(' ') });
   }
 
   /** Marque/démarque une séance réelle pour suppression (en attente de confirmation) ; annule toute modification en attente sur cette séance. */
@@ -1463,7 +1671,7 @@
   function zonesFromText(type, description) {
     const key = `${athleteId}|${type || ''}|${description || ''}`;
     if (zoneTextCache.has(key)) return zoneTextCache.get(key);
-    if (!zoneTextInFlight.has(key)) {
+    if (!zoneTextInFlight.has(key) && !zoneTextSending.has(key)) {
       zoneTextInFlight.add(key);
       clearTimeout(zoneClassifyTimer);
       zoneClassifyTimer = setTimeout(flushZoneClassify, 250);
@@ -1473,7 +1681,9 @@
 
   async function flushZoneClassify() {
     const keys = [...zoneTextInFlight].filter((k) => !zoneTextCache.has(k));
+    zoneTextInFlight.clear();
     if (!keys.length) return;
+    keys.forEach((k) => zoneTextSending.add(k));
     const gen = athleteGen;
     const sessions = keys.map((key) => {
       const [, type, ...rest] = key.split('|');
@@ -1491,8 +1701,11 @@
     } catch (_) {
       keys.forEach((k) => zoneTextCache.set(k, null));
     }
-    keys.forEach((k) => zoneTextInFlight.delete(k));
-    if (gen === athleteGen) renderLoadChart();
+    keys.forEach((k) => zoneTextSending.delete(k));
+    if (gen !== athleteGen) return;
+    renderMonthCalendar(); // mini-barres de zones des cartes
+    renderLoadChart();
+    if (el.editModal.style.display === 'flex') updateEditZones();
   }
 
   /** Minutes par zone des séances planifiées restantes, par semaine (modifs / suppressions / ajouts en attente appliqués). */
@@ -1713,6 +1926,16 @@
     const aiBtn = e.target.closest('.cw-ai-prefill');
     if (aiBtn) { openAiPlanModal(aiBtn.dataset.week); return; }
 
+    const copyBtn = e.target.closest('.chip-copy');
+    if (copyBtn) {
+      const chip = copyBtn.closest('.session-chip');
+      if (chip) copySessionFromChip(chip);
+      return;
+    }
+
+    const pasteBtn = e.target.closest('.plan-paste-session');
+    if (pasteBtn) { pasteSession(pasteBtn.dataset.date); return; }
+
     const removeBtn = e.target.closest('.chip-remove');
     if (removeBtn) {
       const chip = removeBtn.closest('.session-chip');
@@ -1751,14 +1974,6 @@
 
   if (el.recapClose) el.recapClose.addEventListener('click', closeRecapModal);
   if (el.recapModal) el.recapModal.addEventListener('click', (e) => { if (e.target === el.recapModal) closeRecapModal(); });
-  if (el.recapAdvancedBtn) {
-    el.recapAdvancedBtn.addEventListener('click', () => {
-      if (!recapActivityId || !recapSportKey) return;
-      openIntervalsModal(recapActivityId, recapSportKey, el.recapAdvancedBtn.dataset.title || '');
-    });
-  }
-  if (el.intervalsClose) el.intervalsClose.addEventListener('click', () => { el.intervalsModal.style.display = 'none'; });
-  if (el.intervalsModal) el.intervalsModal.addEventListener('click', (e) => { if (e.target === el.intervalsModal) el.intervalsModal.style.display = 'none'; });
 
   if (el.toggleChartBtn) {
     el.toggleChartBtn.addEventListener('click', () => {
@@ -1782,6 +1997,32 @@
   });
 
   wireDragAndDrop(el.monthGrid, '.mcal-day:not(.outside)');
+
+  // Copier / coller au clavier : ⌘C / Ctrl+C sur la carte survolée, ⌘V / Ctrl+V sur le jour survolé,
+  // Échap pour vider. Ignoré pendant une saisie, une sélection de texte ou avec une fenêtre ouverte.
+  el.monthGrid.addEventListener('mouseover', (e) => {
+    hoveredChip = e.target.closest('.session-chip');
+    const day = e.target.closest('.mcal-day:not(.outside)');
+    hoveredDate = day ? day.dataset.date : null;
+  });
+  el.monthGrid.addEventListener('mouseleave', () => { hoveredChip = null; hoveredDate = null; });
+  if (el.clipboardClear) el.clipboardClear.addEventListener('click', clearCopiedSession);
+  document.addEventListener('keydown', (e) => {
+    const t = e.target;
+    if (t && (t.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(t.tagName))) return;
+    if ([...document.querySelectorAll('.modal-overlay')].some((m) => m.style.display === 'flex')) return;
+    if (e.key === 'Escape' && copiedSession) { clearCopiedSession(); return; }
+    if (!(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey) return;
+    const key = e.key.toLowerCase();
+    if (key === 'c' && hoveredChip && !String(window.getSelection() || '')) {
+      if (!sessionContentFromChip(hoveredChip)) return;
+      e.preventDefault();
+      copySessionFromChip(hoveredChip);
+    } else if (key === 'v' && copiedSession && hoveredDate && hoveredDate >= todayIso()) {
+      e.preventDefault();
+      pasteSession(hoveredDate);
+    }
+  });
 
   // ── Init ──────────────────────────────────────────────────────
   renderLibrary();

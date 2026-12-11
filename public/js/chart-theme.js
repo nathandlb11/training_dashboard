@@ -64,6 +64,34 @@
   d.elements.bar.borderRadius = 3;
   d.elements.line.borderWidth = 2;
 
+  // Petit écran : légendes et graduations compactes, titres d'axes masqués.
+  const isMobile = () => window.matchMedia && window.matchMedia('(max-width: 600px)').matches;
+  if (isMobile()) {
+    d.font.size = 10;
+    Object.assign(d.plugins.legend.labels, { boxWidth: 6, boxHeight: 6, padding: 7, font: { size: 10 } });
+    d.plugins.tooltip.padding = 7;
+    d.plugins.tooltip.bodyFont = { size: 11 };
+    d.plugins.tooltip.titleFont = { weight: '600', size: 11 };
+  }
+  function compactForMobile(options) {
+    if (!options) return;
+    const legend = options.plugins && options.plugins.legend;
+    if (legend && legend.labels) {
+      legend.labels.padding = Math.min(legend.labels.padding ?? 7, 7);
+      legend.labels.boxWidth = Math.min(legend.labels.boxWidth ?? 6, 6);
+      legend.labels.boxHeight = Math.min(legend.labels.boxHeight ?? 6, 6);
+      legend.labels.font = Object.assign({}, legend.labels.font, { size: 10 });
+    }
+    Object.values(options.scales || {}).forEach((sc) => {
+      if (!sc || typeof sc !== 'object') return;
+      if (sc.title) sc.title.display = false;
+      sc.ticks = sc.ticks || {};
+      sc.ticks.font = Object.assign({}, sc.ticks.font, { size: 10 });
+      if (sc.ticks.maxTicksLimit == null) sc.ticks.maxTicksLimit = 6;
+      sc.ticks.maxRotation = 0;
+    });
+  }
+
   function applyDefaults(map) {
     for (const k of ['color', 'borderColor']) {
       const key = String(d[k]).replace(/\s+/g, '').toLowerCase();
@@ -77,6 +105,7 @@
   Chart.register({
     id: 'themeColors',
     beforeInit(chart) {
+      if (isMobile()) compactForMobile(chart.config.options);
       if (isLight()) remap(chart.config.options, DARK_TO_LIGHT);
     },
   });

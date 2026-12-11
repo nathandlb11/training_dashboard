@@ -1,11 +1,11 @@
 'use strict';
 
-const { fetchIntervalsEvents, fetchCalendarEvents, fetchWorkoutLibrary, fetchWorkoutFolders, fetchActivityIntervals, fetchAthleteProfile } = require('./intervalsApi');
+const { fetchIntervalsEvents, fetchCalendarEvents, fetchWorkoutLibrary, fetchWorkoutFolders, fetchActivity, fetchActivityIntervals, fetchAthleteProfile } = require('./intervalsApi');
 const { prepareActivities, calculatePlanningTargets, effectiveRpeForPlanned } = require('./calculations');
 const { dateOnly, addDaysIso, weekStartMonday, todayIso, compareIso } = require('./dateUtils');
 const { fmtTime } = require('./format');
 const sessionLoad = require('./sessionLoad.json');
-const { classifyPlannedSessions } = require('./dashboardData');
+const { classifyPlannedSessions, realizedActivityZones } = require('./dashboardData');
 
 const NUM = (v, def = 0) => {
   const n = Number(v);
@@ -269,41 +269,55 @@ function estimateAvgWatts({ sportKey, weightKg, distanceM, elevationGainM, movin
  * moyenne quand elle est négative (descente nette sur l'intervalle).
  */
 async function getActivityIntervals(apiKey, activityId, { athleteId = '0', sportKey } = {}) {
-  const [raw, profile] = await Promise.all([
+  const [raw, profile, activity] = await Promise.all([
     fetchActivityIntervals(apiKey, activityId),
     fetchAthleteProfile(apiKey, athleteId).catch(() => null),
+    fetchActivity(apiKey, activityId).catch(() => null),
   ]);
-  const list = raw && Array.isArray(raw.icu_intervals) ? raw.icu_intervals : [];
+  const list = (raw && Array.isArray(raw.icu_intervals) ? raw.icu_intervals : []).filter(
+    (iv) => NUM(iv.distance, 0) > 0 || NUM(iv.moving_time, 0) > 0
+  );
   const weightKg = profile && Number.isFinite(profile.icu_weight) ? profile.icu_weight : null;
+  // Temps par zone de l'activité + palier de chaque intervalle (non bloquant : le tableau reste
+  // affiché si le calcul échoue).
+  const zones = await realizedActivityZones(apiKey, activity, profile, list).catch(() => null);
+  const intervalZones = zones ? zones.intervalZones : [];
+  const intervalBases = zones ? zones.intervalBases : [];
+  if (zones) {
+    delete zones.intervalZones;
+    delete zones.intervalBases;
+  }
 
-  return list
-    .filter((iv) => NUM(iv.distance, 0) > 0 || NUM(iv.moving_time, 0) > 0)
-    .map((iv, i) => {
-      const distanceM = NUM(iv.distance, 0);
-      const movingTime = NUM(iv.moving_time, 0);
-      const elevationGainM = NUM(iv.total_elevation_gain, 0);
-      const elevationLossM = iv.average_gradient < 0 ? Math.round(Math.abs(iv.average_gradient * distanceM)) : 0;
-      const vamMh = elevationGainM > 0 && movingTime > 0 ? Math.round((elevationGainM / movingTime) * 3600) : null;
-      const measuredWatts = Number.isFinite(iv.average_watts) ? Math.round(iv.average_watts) : null;
-      const avgWatts =
-        measuredWatts ??
-        estimateAvgWatts({ sportKey, weightKg, distanceM, elevationGainM, movingTimeS: movingTime });
+  const intervals = list.map((iv, i) => {
+    const distanceM = NUM(iv.distance, 0);
+    const movingTime = NUM(iv.moving_time, 0);
+    const elevationGainM = NUM(iv.total_elevation_gain, 0);
+    const elevationLossM = iv.average_gradient < 0 ? Math.round(Math.abs(iv.average_gradient * distanceM)) : 0;
+    const vamMh = elevationGainM > 0 && movingTime > 0 ? Math.round((elevationGainM / movingTime) * 3600) : null;
+    const measuredWatts = Number.isFinite(iv.average_watts) ? Math.round(iv.average_watts) : null;
+    const avgWatts =
+      measuredWatts ??
+      estimateAvgWatts({ sportKey, weightKg, distanceM, elevationGainM, movingTimeS: movingTime });
 
-      return {
-        index: i + 1,
-        typeLabel: INTERVAL_TYPE_LABELS[iv.type] || '',
-        distanceM,
-        movingTime,
-        elevationGainM,
-        elevationLossM,
-        vamMh,
-        avgSpeedMs: Number.isFinite(iv.average_speed) ? iv.average_speed : null,
-        avgWatts,
-        wattsEstimated: measuredWatts == null && avgWatts != null,
-        avgHr: Number.isFinite(iv.average_heartrate) ? Math.round(iv.average_heartrate) : null,
-        maxHr: Number.isFinite(iv.max_heartrate) ? Math.round(iv.max_heartrate) : null,
-      };
-    });
+    return {
+      index: i + 1,
+      typeLabel: INTERVAL_TYPE_LABELS[iv.type] || '',
+      distanceM,
+      movingTime,
+      elevationGainM,
+      elevationLossM,
+      vamMh,
+      avgSpeedMs: Number.isFinite(iv.average_speed) ? iv.average_speed : null,
+      gapMs: Number.isFinite(iv.gap) && iv.gap > 0 ? iv.gap : null,
+      avgWatts,
+      wattsEstimated: measuredWatts == null && avgWatts != null,
+      avgHr: Number.isFinite(iv.average_heartrate) ? Math.round(iv.average_heartrate) : null,
+      maxHr: Number.isFinite(iv.max_heartrate) ? Math.round(iv.max_heartrate) : null,
+      zone: intervalZones[i] ?? null,
+      zoneBasis: intervalBases[i] ?? null, // CAP : pace (plat) | gap | watts (intervalle vallonné)
+    };
+  });
+  return { intervals, zones };
 }
 
 module.exports = {

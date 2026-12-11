@@ -24,6 +24,11 @@
             </div>
           </div>
 
+          <div id="clipboardBar" class="clipboard-bar" style="display:none;">
+            <span id="clipboardLabel"></span>
+            <button class="btn-ghost btn-sm" id="clipboardClear">Vider</button>
+          </div>
+
           <div class="pmc-sticky-wrap" id="pmcStickyWrap">
             <div class="card" id="chartCard" style="padding:16px 18px;margin-bottom:0;">
               <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;">
@@ -92,9 +97,9 @@
 
 - Retour au calme 10m 50-60% LTHR"></textarea>
       </div>
-      <div id="editStepChart" class="step-chart"></div>
-      <p id="editComputedInfo" class="caption" style="margin:-4px 0 6px;font-weight:600;"></p>
-      <p id="editRealNotice" class="caption" style="display:none;margin:-4px 0 6px;"
+      <div id="editZoneBlock"></div>
+      <p id="editComputedInfo" class="caption" style="margin:4px 0 6px;font-weight:600;"></p>
+      <p id="editRealNotice" class="caption" style="display:none;margin:-4px 0 6px;">Cette séance est déjà sur Intervals.icu : la modification sera mise en attente et ne sera envoyée qu'après confirmation.</p>
       <div class="modal-actions">
         <button class="btn-ghost" id="editCancel">Annuler</button>
         <button id="editSave">Enregistrer</button>
@@ -137,25 +142,13 @@
     </div>
   </div>
 
-  <!-- Modal : récap d'une séance passée (réalisée, manquée ou hors plan) -->
+  <!-- Modal : séance passée (réalisée, manquée ou hors plan) : métriques + analyse avancée -->
   <div id="recapModal" class="modal-overlay">
-    <div class="modal-dialog">
+    <div class="modal-dialog" style="width:min(92vw, 820px);">
       <p class="modal-title" id="recapTitle"></p>
-      <div id="recapBody"></div>
-      <div class="modal-actions" style="justify-content:space-between;">
-        <button class="btn-ghost" id="recapAdvancedBtn" style="display:none;">📊 Analyse avancée</button>
-        <button class="btn-ghost" id="recapClose">Fermer</button>
-      </div>
-    </div>
-  </div>
-
-  <!-- Modal : analyse avancée par intervalle d'une activité -->
-  <div id="intervalsModal" class="modal-overlay">
-    <div class="modal-dialog" style="width:min(90vw, 780px);">
-      <p class="modal-title" id="intervalsTitle">Analyse avancée</p>
-      <div id="intervalsBody" style="max-height:60vh;overflow:auto;"></div>
+      <div id="recapBody" style="max-height:72vh;overflow:auto;"></div>
       <div class="modal-actions">
-        <button class="btn-ghost" id="intervalsClose">Fermer</button>
+        <button class="btn-ghost" id="recapClose">Fermer</button>
       </div>
     </div>
   </div>

@@ -1,0 +1,693 @@
+/* global AthleteCalc */
+(function () {
+  'use strict';
+
+  const boot = window.__ATHLETE_BOOTSTRAP__ || {};
+  const C = AthleteCalc;
+  const $ = (id) => document.getElementById(id);
+  const escHtml = (s) =>
+    String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const round = (v, d = 0) => (Number.isFinite(v) ? Math.round(v * 10 ** d) / 10 ** d : null);
+  const fmtDate = (iso) => (iso ? new Date(`${iso}T00:00:00Z`).toLocaleDateString('fr-FR', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' }) : '');
+  const paceOf = (speed) => (speed > 0 ? `${C.fmtPace(1000 / speed)}/km` : '–');
+
+  // ── État ─────────────────────────────────────────────────────
+  let athleteId = boot.athleteId || '0';
+  let athleteGen = 0; // réponse d'un athlète précédent ignorée
+  let loaded = null; // { name, restingHr, weight, run, ride } tels que sur Intervals.icu
+  let form = { run: null, ride: null }; // copie modifiée dans le formulaire
+  let sport = 'run';
+  let view = 'settings';
+  let fieldSport = 'run';
+  let bikeTest = '20';
+
+  const SPORT_LABEL = { run: 'Course à pied', ride: 'Vélo' };
+  const FIELD_LABELS = {
+    threshold_pace: 'Allure seuil',
+    lthr: 'FC seuil',
+    max_hr: 'FC max',
+    ftp: 'FTP',
+    hr_zones: 'Zones FC',
+    hr_zone_names: 'Noms des zones FC',
+    pace_zones: "Zones d'allure",
+    pace_zone_names: "Noms des zones d'allure",
+    power_zones: 'Zones de puissance',
+    power_zone_names: 'Noms des zones de puissance',
+  };
+  const clone = (o) => (o ? JSON.parse(JSON.stringify(o)) : null);
+
+  // ── Chargement ───────────────────────────────────────────────
+  async function loadSettings() {
+    const gen = ++athleteGen;
+    $('settingsBody').innerHTML = '<p class="caption">Chargement…</p>';
+    try {
+      const res = await fetch(`/api/athlete/settings?athleteId=${encodeURIComponent(athleteId)}`);
+      const body = await res.json();
+      if (gen !== athleteGen) return;
+      if (!res.ok) throw new Error(body.error || 'Erreur de chargement.');
+      loaded = body;
+      form = { run: clone(body.run), ride: clone(body.ride) };
+      const meta = [body.name, body.restingHr ? `FC repos ${body.restingHr}` : null, body.weight ? `${round(body.weight, 1)} kg` : null].filter(Boolean);
+      $('athleteMeta').textContent = meta.join(' · ');
+      renderSettings();
+      updateSaveBar();
+    } catch (e) {
+      if (gen !== athleteGen) return;
+      $('settingsBody').innerHTML = `<p class="alert alert-error">${escHtml(e.message)}</p>`;
+    }
+  }
+
+  // ── Paramètres ───────────────────────────────────────────────
+  function numField(id, label, value, { unit = '', min, max, step = 1, hint = '' } = {}) {
+    return `<div class="field"><label for="${id}">${label}${unit ? ` (${unit})` : ''}</label>
+      <input type="number" id="${id}" data-num="${id}" value="${value ?? ''}" ${min != null ? `min="${min}"` : ''} ${max != null ? `max="${max}"` : ''} step="${step}" />
+      ${hint ? `<span class="field-hint">${hint}</span>` : ''}</div>`;
+  }
+
+  function thresholdCardHtml(s) {
+    const f = form[s];
+    if (s === 'run') {
+      const pace = f.threshold_pace > 0 ? C.fmtPace(1000 / f.threshold_pace) : '';
+      return `<div class="card"><h3 class="card-title">Seuils</h3><div class="athlete-form-row">
+        <div class="field"><label for="f_threshold_pace">Allure seuil (min/km)</label>
+          <input type="text" id="f_threshold_pace" value="${pace}" placeholder="4:05" inputmode="numeric" />
+          <span class="field-hint" id="h_threshold_pace">${f.threshold_pace > 0 ? `${round(f.threshold_pace * 3.6, 2)} km/h` : 'Non renseignée'}</span></div>
+        ${numField('f_lthr', 'FC seuil', f.lthr, { unit: 'bpm', min: 80, max: 230 })}
+        ${numField('f_max_hr', 'FC max', f.max_hr, { unit: 'bpm', min: 80, max: 230 })}
+        ${numField('f_ftp', 'FTP course', f.ftp, { unit: 'W', min: 50, max: 700, hint: 'Optionnel (capteur de puissance)' })}
+      </div></div>`;
+    }
+    return `<div class="card"><h3 class="card-title">Seuils</h3><div class="athlete-form-row">
+      ${numField('f_ftp', 'FTP', f.ftp, { unit: 'W', min: 50, max: 700, hint: loaded.weight && f.ftp ? `${round(f.ftp / loaded.weight, 2)} W/kg` : '' })}
+      ${numField('f_lthr', 'FC seuil', f.lthr, { unit: 'bpm', min: 80, max: 230 })}
+      ${numField('f_max_hr', 'FC max', f.max_hr, { unit: 'bpm', min: 80, max: 230 })}
+    </div></div>`;
+  }
+
+  /** Zones à 4 paliers de l'appli traduites dans l'unité de l'athlète (lecture seule). */
+  function appZonesHtml(s) {
+    const f = form[s];
+    const colors = ['#3b82f6', '#94a3b8', '#f59e0b', '#ef4444'];
+    const pctLabels = (b) => [`< ${b[0]} %`, `${b[0]}–${b[1]} %`, `${b[1]}–${b[2]} %`, `> ${b[2]} %`];
+    let rows;
+    if (s === 'run') {
+      const v = f.threshold_pace;
+      if (!(v > 0)) return '';
+      const b = C.APP_ZONES.paceBounds;
+      const p = b.map((pct) => C.fmtPace(1000 / ((v * pct) / 100)));
+      const pct = pctLabels(b);
+      rows = [`> ${p[0]}/km`, `${p[0]} – ${p[1]}/km`, `${p[1]} – ${p[2]}/km`, `< ${p[2]}/km`].map((r, i) => [r, pct[i]]);
+    } else {
+      if (!(f.ftp > 0)) return '';
+      const b = C.APP_ZONES.powerBounds;
+      const w = b.map((pct) => Math.round((f.ftp * pct) / 100));
+      const pct = pctLabels(b);
+      rows = [`< ${w[0]} W`, `${w[0]} – ${w[1]} W`, `${w[1]} – ${w[2]} W`, `> ${w[2]} W`].map((r, i) => [r, pct[i]]);
+    }
+    return `<div class="card"><div class="card-head"><h3 class="card-title">Zones utilisées par l'appli</h3><span class="caption">Graphiques « Travail par zone » et analyse des séances</span></div>
+      <div class="app-zones">${C.APP_ZONES.names.map((n, i) => `<div class="app-zone" style="border-top-color:${colors[i]}">
+        <span class="app-zone-name">${n}</span><span class="app-zone-range">${rows[i][0]}</span><span class="caption">${rows[i][1]} ${s === 'run' ? 'de la vitesse seuil' : 'FTP'}</span></div>`).join('')}</div>
+      ${s === 'run' ? '<p class="caption" style="margin:8px 0 0;">Sur les intervalles vallonnés, l\'analyse utilise la VAP (ou la puissance) plutôt que l\'allure.</p>' : ''}
+    </div>`;
+  }
+
+  /**
+   * Tableau éditable d'un jeu de zones. kind : 'pace' (% vitesse seuil), 'power' (% FTP), 'hr' (bpm).
+   * La dernière borne est fixe : 999 (zone ouverte) pour allure / puissance, FC max pour la FC.
+   */
+  function zoneTableHtml(s, kind) {
+    const f = form[s];
+    const zKey = `${kind}_zones`;
+    const nKey = `${kind}_zone_names`;
+    const bounds = f[zKey] || [];
+    const names = f[nKey] || [];
+    const presets = kind === 'pace' ? C.PACE_ZONE_PRESETS : kind === 'power' ? C.POWER_ZONE_PRESETS : null;
+    const title = kind === 'pace' ? "Zones d'allure" : kind === 'power' ? 'Zones de puissance' : 'Zones FC';
+    const unit = kind === 'hr' ? 'bpm' : kind === 'pace' ? '% seuil' : '% FTP';
+
+    const presetOptions = kind === 'hr'
+      ? `<option value="friel">Friel (% FC seuil)</option><option value="hrmax">% FC max (5 zones)</option>`
+      : Object.entries(presets).map(([k, p]) => `<option value="${k}">${escHtml(p.label)}</option>`).join('');
+
+    const rows = bounds.map((b, i) => {
+      const last = i === bounds.length - 1;
+      const low = i === 0 ? 0 : bounds[i - 1];
+      let range = '';
+      if (kind === 'pace' && f.threshold_pace > 0) {
+        const pace = (pct) => C.fmtPace(1000 / ((f.threshold_pace * pct) / 100));
+        range = i === 0 ? `> ${pace(b)}/km` : last ? `< ${pace(low)}/km` : `${pace(low)} – ${pace(b)}/km`;
+      } else if (kind === 'power') {
+        const ref = f.ftp;
+        if (ref > 0) range = i === 0 ? `< ${Math.round((ref * b) / 100)} W` : last ? `> ${Math.round((ref * low) / 100)} W` : `${Math.round((ref * low) / 100)} – ${Math.round((ref * b) / 100)} W`;
+      } else if (kind === 'hr') {
+        const parts = [];
+        if (f.lthr > 0) parts.push(`${i === 0 ? '< ' : `${Math.round(((low + 1) / f.lthr) * 100)} – `}${Math.round((b / f.lthr) * 100)} % seuil`);
+        if (f.max_hr > 0) parts.push(`${Math.round((b / f.max_hr) * 100)} % max`);
+        range = `${i === 0 ? `≤ ${b}` : `${low + 1} – ${b}`} bpm${parts.length ? ` · ${parts.join(' · ')}` : ''}`;
+      }
+      const boundCell = last
+        ? `<span class="caption">${kind === 'hr' ? `${b} (FC max)` : 'ouverte'}</span>`
+        : `<input type="number" class="zone-bound" data-kind="${kind}" data-i="${i}" value="${b}" step="${kind === 'hr' ? 1 : 0.1}" />`;
+      return `<tr>
+        <td><input type="text" class="zone-name" data-kind="${kind}" data-i="${i}" value="${escHtml(names[i] ?? `Zone ${i + 1}`)}" maxlength="40" /></td>
+        <td>${boundCell}</td>
+        <td class="zone-range">${range}</td>
+        <td>${bounds.length > 2 ? `<button type="button" class="icon-mini zone-del" data-kind="${kind}" data-i="${i}" title="Supprimer la zone">✕</button>` : ''}</td>
+      </tr>`;
+    }).join('');
+
+    const lthrChanged = kind === 'hr' && loaded[s] && (f.lthr !== loaded[s].lthr || f.max_hr !== loaded[s].max_hr);
+    return `<div class="card">
+      <div class="card-head"><h3 class="card-title">${title}</h3>
+        <div class="athlete-inline">
+          <select class="zone-preset" data-kind="${kind}" aria-label="Modèle de zones"><option value="">Appliquer un modèle…</option>${presetOptions}</select>
+          <button type="button" class="btn-ghost btn-sm zone-add" data-kind="${kind}">+ Zone</button>
+        </div>
+      </div>
+      ${lthrChanged ? `<p class="alert alert-info zone-notice">FC seuil ou FC max modifiée : les zones FC restent en bpm. <button type="button" class="btn-sm zone-preset-btn" data-kind="hr" data-preset="friel">Recalculer (Friel)</button></p>` : ''}
+      ${bounds.length ? `<div class="table-scroll"><table class="zone-edit-table"><thead><tr><th>Nom</th><th>Borne haute (${unit})</th><th>Plage</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>`
+        : '<p class="caption">Aucune zone définie : applique un modèle.</p>'}
+    </div>`;
+  }
+
+  function renderSettings() {
+    if (!loaded) return;
+    if (!form[sport]) {
+      $('settingsBody').innerHTML = `<p class="alert alert-warning">Aucun réglage « ${SPORT_LABEL[sport]} » sur Intervals.icu pour cet athlète.</p>`;
+      return;
+    }
+    $('settingsBody').innerHTML = `
+      ${thresholdCardHtml(sport)}
+      <div id="appZonesSlot">${appZonesHtml(sport)}</div>
+      <div class="athlete-grid-2">
+        <div id="mainZonesSlot">${zoneTableHtml(sport, sport === 'run' ? 'pace' : 'power')}</div>
+        <div id="hrZonesSlot">${zoneTableHtml(sport, 'hr')}</div>
+      </div>`;
+  }
+
+  /** Re-rendu des parties calculées (sans toucher aux champs de seuil en cours de saisie). */
+  function refreshDerived() {
+    if (!form[sport]) return;
+    $('appZonesSlot').innerHTML = appZonesHtml(sport);
+    $('mainZonesSlot').innerHTML = zoneTableHtml(sport, sport === 'run' ? 'pace' : 'power');
+    $('hrZonesSlot').innerHTML = zoneTableHtml(sport, 'hr');
+    updateSaveBar();
+  }
+
+  /** La dernière borne FC suit la FC max. */
+  function syncHrTop(f) {
+    if (Array.isArray(f.hr_zones) && f.hr_zones.length && f.max_hr > 0) f.hr_zones[f.hr_zones.length - 1] = Math.round(f.max_hr);
+  }
+
+  function applyZonePreset(s, kind, key) {
+    const f = form[s];
+    let preset = null;
+    if (kind === 'pace') preset = C.PACE_ZONE_PRESETS[key];
+    else if (kind === 'power') preset = C.POWER_ZONE_PRESETS[key];
+    else if (key === 'friel') preset = C.frielHrZones(f.lthr, f.max_hr, s === 'ride' ? 'Ride' : 'Run');
+    else if (key === 'hrmax') preset = C.hrMaxZones(f.max_hr);
+    if (!preset) {
+      toast(kind === 'hr' ? (key === 'friel' ? 'Renseigne d\'abord la FC seuil.' : 'Renseigne d\'abord la FC max.') : 'Modèle inconnu.', true);
+      return;
+    }
+    f[`${kind}_zones`] = preset.bounds.slice();
+    f[`${kind}_zone_names`] = preset.names.slice();
+    if (kind === 'hr') syncHrTop(f);
+    refreshDerived();
+  }
+
+  // ── Modifications en attente ─────────────────────────────────
+  function diffFor(s) {
+    if (!loaded || !loaded[s] || !form[s]) return {};
+    const out = {};
+    for (const k of Object.keys(FIELD_LABELS)) {
+      if (JSON.stringify(loaded[s][k] ?? null) !== JSON.stringify(form[s][k] ?? null)) out[k] = form[s][k] ?? null;
+    }
+    return out;
+  }
+
+  function updateSaveBar() {
+    const n = Object.keys(diffFor('run')).length + Object.keys(diffFor('ride')).length;
+    $('saveBar').style.display = n ? 'flex' : 'none';
+    $('saveCount').textContent = `${n} modification${n > 1 ? 's' : ''} non enregistrée${n > 1 ? 's' : ''}`;
+  }
+
+  function fmtFieldValue(k, v, s) {
+    if (v == null) return '–';
+    if (k === 'threshold_pace') return `${C.fmtPace(1000 / v)}/km`;
+    if (k === 'ftp') return `${v} W`;
+    if (k === 'lthr' || k === 'max_hr') return `${v} bpm`;
+    if (Array.isArray(v)) return v.map((x) => (x === 999 ? '∞' : escHtml(x))).join(' · ');
+    return escHtml(v);
+  }
+
+  function openConfirm() {
+    const blocks = ['run', 'ride'].map((s) => {
+      const d = diffFor(s);
+      if (!Object.keys(d).length) return '';
+      return `<h4 class="confirm-sport">${SPORT_LABEL[s]}</h4><table class="diff-table"><tbody>${Object.entries(d).map(([k, v]) => `<tr>
+        <td>${FIELD_LABELS[k]}</td><td><span class="caption">${fmtFieldValue(k, loaded[s][k], s)}</span><br>→ <strong>${fmtFieldValue(k, v, s)}</strong></td></tr>`).join('')}</tbody></table>`;
+    }).join('');
+    $('confirmBody').innerHTML = blocks;
+    $('confirmModal').style.display = 'flex';
+  }
+
+  async function confirmSave() {
+    const btn = $('confirmOk');
+    btn.disabled = true;
+    const errors = [];
+    for (const s of ['run', 'ride']) {
+      const patch = diffFor(s);
+      if (!Object.keys(patch).length) continue;
+      try {
+        const res = await fetch('/api/athlete/settings', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ athleteId, settingsId: form[s].id, patch }),
+        });
+        const body = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(body.error || `HTTP ${res.status}`);
+      } catch (e) {
+        errors.push(`${SPORT_LABEL[s]} : ${e.message}`);
+      }
+    }
+    btn.disabled = false;
+    $('confirmModal').style.display = 'none';
+    if (errors.length) toast(`Échec : ${errors.join(' · ')}`, true);
+    else toast('Réglages enregistrés sur Intervals.icu.');
+    await loadSettings();
+  }
+
+  // ── Application d'une valeur issue d'un test ─────────────────
+  function applyValues(s, values) {
+    if (!form[s]) return toast(`Aucun réglage « ${SPORT_LABEL[s]} » à modifier.`, true);
+    Object.assign(form[s], values);
+    syncHrTop(form[s]);
+    sport = s;
+    setView('settings');
+    setSegmented('sportSwitch', 'sport', s);
+    renderSettings();
+    updateSaveBar();
+    for (const k of Object.keys(values)) {
+      const input = $(`f_${k}`);
+      if (input) {
+        input.classList.add('flash');
+        setTimeout(() => input.classList.remove('flash'), 1600);
+      }
+    }
+    toast('Valeur reportée dans les paramètres : vérifie, puis enregistre sur Intervals.icu.');
+  }
+
+  const applyBtn = (s, values, label = 'Appliquer') =>
+    `<button type="button" class="btn-sm apply-btn" data-sport="${s}" data-values="${escHtml(JSON.stringify(values))}">${label}</button>`;
+
+  // ── Données terrain ──────────────────────────────────────────
+  async function loadFieldData() {
+    const gen = athleteGen;
+    const body = $('fieldBody');
+    body.innerHTML = '<p class="caption">Chargement…</p>';
+    const qs = new URLSearchParams({
+      athleteId,
+      sport: fieldSport === 'ride' ? 'Ride' : 'Run',
+      period: $('fieldPeriod').value,
+      gap: $('fieldGap').checked ? '1' : '0',
+    });
+    try {
+      const res = await fetch(`/api/athlete/field-data?${qs}`);
+      const data = await res.json();
+      if (gen !== athleteGen) return;
+      if (!res.ok) throw new Error(data.error || 'Erreur de chargement.');
+      body.innerHTML = fieldSport === 'ride' ? rideFieldHtml(data) : runFieldHtml(data);
+    } catch (e) {
+      if (gen !== athleteGen) return;
+      body.innerHTML = `<p class="alert alert-error">${escHtml(e.message)}</p>`;
+    }
+  }
+
+  /** Attributs d'une ligne écartée (valeur aberrante) : barrée, raison au survol et en dessous. */
+  const outlierAttrs = (item, extraCls = '') => {
+    const cls = [extraCls, item.outlier ? 'row-outlier' : ''].filter(Boolean).join(' ');
+    return `${cls ? ` class="${cls}"` : ''}${item.outlier ? ` title="${escHtml(item.reason)}"` : ''}`;
+  };
+  const outlierNote = (item) => (item.outlier ? `<div class="outlier-note">Écarté : ${escHtml(item.reason)}</div>` : '');
+  const outlierLegend = (items) => (items.some((x) => x && x.outlier)
+    ? '<p class="caption">Valeurs barrées : aberrantes (artefact de capteur ou de GPS), exclues des estimations.</p>' : '');
+
+  function activityCell(a) {
+    if (!a) return '';
+    return `<span class="caption">${a.race ? '🏁 ' : ''}${escHtml(a.name || a.id)}${a.date ? ` · ${fmtDate(a.date)}` : ''}</span>`;
+  }
+
+  function estimateRow(label, valueHtml, current, method, applyHtml, outlier = false) {
+    return `<tr${outlier ? ' class="row-outlier"' : ''}><td>${label}${method ? `<div class="caption">${escHtml(method)}</div>` : ''}</td><td><strong class="val">${valueHtml}</strong></td><td class="caption">${current}</td><td>${applyHtml || ''}</td></tr>`;
+  }
+
+  function hrEstimateRows(hr, s) {
+    const cur = loaded && loaded[s] ? loaded[s] : {};
+    let rows = '';
+    if (hr && hr.lthr) rows += estimateRow('FC seuil', `${hr.lthr.value} bpm`, cur.lthr ? `${cur.lthr} bpm` : '–', hr.lthr.method, applyBtn(s, { lthr: hr.lthr.value }));
+    if (hr && hr.maxHr) {
+      const lower = cur.max_hr && hr.maxHr.value < cur.max_hr;
+      rows += estimateRow('FC max observée', `${hr.maxHr.value} bpm`, cur.max_hr ? `${cur.max_hr} bpm` : '–',
+        `${hr.maxHr.method}${lower ? ' — plus basse que le réglage : une FC max se mesure sur un effort maximal' : ''}`, applyBtn(s, { max_hr: hr.maxHr.value }));
+    }
+    return rows;
+  }
+
+  function hrPointsHtml(hr) {
+    if (!hr || !hr.points || !hr.points.length) return '';
+    return `<h4 class="field-sub">FC moyenne maximale par durée</h4><table class="zone-table"><thead><tr><th>Durée</th><th>FC</th><th>Activité</th></tr></thead><tbody>
+      ${hr.points.map((p) => `<tr${outlierAttrs(p)}><td>${p.label}</td><td><span class="val">${p.value} bpm</span>${outlierNote(p)}</td><td>${activityCell(p.activity)}</td></tr>`).join('')}</tbody></table>${outlierLegend(hr.points)}`;
+  }
+
+  function runFieldHtml(d) {
+    const cur = loaded && loaded.run ? loaded.run : {};
+    const records = d.records.length
+      ? `<table class="zone-table"><thead><tr><th>Distance</th><th>Temps</th><th>${d.gap ? 'VAP' : 'Allure'}</th><th>VDOT</th><th>Activité</th></tr></thead><tbody>
+        ${d.records.map((r) => `<tr${outlierAttrs(r, d.vdot && r.label === d.vdot.from ? 'row-best' : '')}><td>${r.label}</td><td><span class="val">${C.fmtHms(r.timeS)}</span>${outlierNote(r)}</td><td><span class="val">${C.fmtPace(r.paceS)}/km</span></td><td><span class="val">${r.vdot ?? '–'}</span></td><td>${activityCell(r.activity)}</td></tr>`).join('')}
+        </tbody></table>${outlierLegend(d.records)}`
+      : '<p class="caption">Aucun record de course à pied sur la période.</p>';
+    let est = '';
+    const curPace = cur.threshold_pace > 0 ? paceOf(cur.threshold_pace) : '–';
+    if (d.vdot) {
+      est += estimateRow(`Allure seuil — VDOT ${d.vdot.value}`, paceOf(d.vdot.thresholdSpeed), curPace, `88 % du VDOT du meilleur record (${d.vdot.from})`,
+        applyBtn('run', { threshold_pace: round(d.vdot.thresholdSpeed, 4) }));
+      est += estimateRow('VMA estimée', `${round(d.vdot.vmaKmh, 1)} km/h`, '–', `vVO2max de Daniels · ${C.fmtPace(3600 / d.vdot.vmaKmh)}/km`, '');
+    }
+    if (d.criticalSpeed) {
+      est += estimateRow('Vitesse critique', paceOf(d.criticalSpeed.speed), curPace,
+        `Modèle Intervals.icu (D' ${Math.round(d.criticalSpeed.dPrime)} m) — limite haute du seuil`, applyBtn('run', { threshold_pace: round(d.criticalSpeed.speed, 4) }));
+    }
+    est += hrEstimateRows(d.hr, 'run');
+    return `<div class="athlete-grid-2">
+      <div><h4 class="field-sub">Meilleurs temps ${d.gap ? '(VAP)' : ''}</h4>${records}${hrPointsHtml(d.hr)}</div>
+      <div><h4 class="field-sub">Estimations</h4>${est ? `<table class="zone-table estimate-table"><thead><tr><th></th><th>Estimation</th><th>Actuel</th><th></th></tr></thead><tbody>${est}</tbody></table>` : '<p class="caption">Pas assez de données.</p>'}
+        <p class="caption">🏁 = activité marquée comme course. Le VDOT n'est calculé qu'à partir de 3 km.</p></div>
+    </div>`;
+  }
+
+  function rideFieldHtml(d) {
+    const cur = loaded && loaded.ride ? loaded.ride : {};
+    const w = loaded && loaded.weight;
+    const records = d.records.length
+      ? `<table class="zone-table"><thead><tr><th>Durée</th><th>Puissance</th>${w ? '<th>W/kg</th>' : ''}<th>Activité</th></tr></thead><tbody>
+        ${d.records.map((r) => `<tr${outlierAttrs(r)}><td>${r.label}</td><td><span class="val">${r.watts} W</span>${outlierNote(r)}</td>${w ? `<td><span class="val">${round(r.watts / w, 2)}</span></td>` : ''}<td>${activityCell(r.activity)}</td></tr>`).join('')}</tbody></table>${outlierLegend(d.records)}`
+      : '<p class="caption">Aucune donnée de puissance vélo sur la période.</p>';
+    let est = d.estimates.map((e) => estimateRow('FTP', `${e.ftp} W`, cur.ftp ? `${cur.ftp} W` : '–', e.outlier ? `${e.label} — écartée : ${e.reason}` : e.label,
+      e.outlier ? '' : applyBtn('ride', { ftp: e.ftp }), e.outlier)).join('');
+    est += hrEstimateRows(d.hr, 'ride');
+    return `<div class="athlete-grid-2">
+      <div><h4 class="field-sub">Puissance maximale par durée</h4>${records}${hrPointsHtml(d.hr)}</div>
+      <div><h4 class="field-sub">Estimations</h4>${est ? `<table class="zone-table estimate-table"><thead><tr><th></th><th>Estimation</th><th>Actuel</th><th></th></tr></thead><tbody>${est}</tbody></table>` : '<p class="caption">Pas assez de données.</p>'}</div>
+    </div>`;
+  }
+
+  // ── Test de performance (VDOT) ───────────────────────────────
+  function updateVdotInputs() {
+    const f = $('vdotFormat').value;
+    const timed = f === 'halfcooper' || f === 'cooper';
+    $('vdotDistField').style.display = timed || f === 'custom' ? '' : 'none';
+    $('vdotTimeField').style.display = timed ? 'none' : '';
+  }
+
+  function renderVdot() {
+    const f = $('vdotFormat').value;
+    let dist = null;
+    let time = null;
+    if (f === 'halfcooper' || f === 'cooper') {
+      dist = Number($('vdotDist').value);
+      time = f === 'cooper' ? 720 : 360;
+    } else {
+      dist = f === 'custom' ? Number($('vdotDist').value) : Number(f);
+      time = C.parseHms($('vdotTime').value);
+    }
+    const out = $('vdotResult');
+    const vdot = dist > 0 && time > 0 ? C.vdotFromPerformance(dist, time) : null;
+    if (!vdot || vdot < 15 || vdot > 90) {
+      out.innerHTML = dist > 0 && time > 0 ? '<p class="caption">Performance hors du domaine du modèle.</p>' : '';
+      return;
+    }
+    const tSpeed = C.thresholdSpeedFromVdot(vdot);
+    const tPace = 1000 / tSpeed;
+    const vma = C.vmaFromVdot(vdot);
+    const warn = time < 210 || time > 4 * 3600 ? '<p class="caption">⚠ Modèle de Daniels fiable entre ~3,5 min et ~4 h d\'effort.</p>' : '';
+    const preds = [['5 km', 5000], ['10 km', 10000], ['Semi', 21097.5], ['Marathon', 42195]]
+      .map(([l, d]) => { const t = C.predictTimeS(vdot, d); return `<td><span class="caption">${l}</span><br><strong>${C.fmtHms(t)}</strong><br><span class="caption">${C.fmtPace(t / (d / 1000))}/km</span></td>`; }).join('');
+    const repS = C.parseMmSs($('vdotRep') ? $('vdotRep').value : '') || null;
+    const reps = C.bakkenRepPaces(tPace).map((b) => {
+      const hit = repS && repS >= b.minS && repS <= b.maxS;
+      return `<tr${hit ? ' class="row-best"' : ''}><td>${b.label}</td><td>${C.fmtPace(b.fastPaceS)} – ${C.fmtPace(b.slowPaceS)}/km</td><td class="caption">${b.fromPct > 0 ? '+' : ''}${b.fromPct} à +${b.toPct} %</td></tr>`;
+    }).join('');
+    out.innerHTML = `${warn}
+      <div class="metric-grid">
+        <div class="metric-tile"><span class="metric-label">VDOT</span><span class="metric-value">${round(vdot, 1)}</span></div>
+        <div class="metric-tile"><span class="metric-label">Allure seuil</span><span class="metric-value">${C.fmtPace(tPace)}/km</span><span class="metric-sub">${round(tSpeed * 3.6, 1)} km/h</span></div>
+        <div class="metric-tile"><span class="metric-label">VMA estimée</span><span class="metric-value">${round(vma, 1)} km/h</span><span class="metric-sub">${C.fmtPace(3600 / vma)}/km</span></div>
+      </div>
+      <table class="zone-table pred-table"><tbody><tr>${preds}</tr></tbody></table>
+      <div class="rep-head"><h4 class="field-sub" style="margin:0;">Allures de répétition (Bakken)</h4>
+        <label class="athlete-inline caption">Durée <input type="text" id="vdotRep" value="${escHtml($('vdotRep') ? $('vdotRep').value : '')}" placeholder="3:00" style="width:70px" /></label></div>
+      <table class="zone-table"><tbody>${reps}</tbody></table>
+      <div class="apply-row">${applyBtn('run', { threshold_pace: round(tSpeed, 4) }, `Appliquer l'allure seuil (${C.fmtPace(tPace)}/km)`)}</div>`;
+  }
+
+  // ── Test 30 min ──────────────────────────────────────────────
+  function renderT30() {
+    const dist = Number($('t30Dist').value);
+    const hr = Number($('t30Hr').value);
+    const out = $('t30Result');
+    if (!(dist > 0) && !(hr > 0)) { out.innerHTML = ''; return; }
+    const speed = dist > 0 ? dist / 1800 : null;
+    const vdot = dist > 0 ? C.vdotFromPerformance(dist, 1800) : null;
+    const values = {};
+    if (speed) values.threshold_pace = round(speed, 4);
+    if (hr > 0) values.lthr = Math.round(hr);
+    out.innerHTML = `<div class="metric-grid">
+        ${speed ? `<div class="metric-tile"><span class="metric-label">Allure seuil</span><span class="metric-value">${paceOf(speed)}</span><span class="metric-sub">${round(speed * 3.6, 1)} km/h</span></div>` : ''}
+        ${hr > 0 ? `<div class="metric-tile"><span class="metric-label">FC seuil</span><span class="metric-value">${Math.round(hr)} bpm</span></div>` : ''}
+        ${vdot ? `<div class="metric-tile"><span class="metric-label">VDOT</span><span class="metric-value">${round(vdot, 1)}</span><span class="metric-sub">seuil Daniels ${paceOf(C.thresholdSpeedFromVdot(vdot))}</span></div>` : ''}
+      </div>
+      <div class="apply-row">${applyBtn('run', values, 'Appliquer au profil CAP')}</div>`;
+  }
+
+  // ── Tests vélo ───────────────────────────────────────────────
+  function renderBike() {
+    const out = $('bikeResult');
+    const values = {};
+    let tiles = '';
+    if (bikeTest === '20') {
+      const w = Number($('b20W').value);
+      const hr = Number($('b20Hr').value);
+      if (w > 0) {
+        values.ftp = Math.round(C.ftpFrom20min(w));
+        tiles += `<div class="metric-tile"><span class="metric-label">FTP</span><span class="metric-value">${values.ftp} W</span>${loaded && loaded.weight ? `<span class="metric-sub">${round(values.ftp / loaded.weight, 2)} W/kg</span>` : ''}</div>`;
+      }
+      if (hr > 0) {
+        values.lthr = Math.round(C.lthrFrom20minHr(hr));
+        tiles += `<div class="metric-tile"><span class="metric-label">FC seuil</span><span class="metric-value">${values.lthr} bpm</span></div>`;
+      }
+    } else {
+      const w = Number($('rampW').value);
+      if (w > 0) {
+        values.ftp = Math.round(C.ftpFromRamp(w));
+        tiles += `<div class="metric-tile"><span class="metric-label">FTP</span><span class="metric-value">${values.ftp} W</span>${loaded && loaded.weight ? `<span class="metric-sub">${round(values.ftp / loaded.weight, 2)} W/kg</span>` : ''}</div>`;
+      }
+    }
+    out.innerHTML = tiles ? `<div class="metric-grid">${tiles}</div><div class="apply-row">${applyBtn('ride', values, 'Appliquer au profil vélo')}</div>` : '';
+  }
+
+  // ── Interface ────────────────────────────────────────────────
+  function setSegmented(containerId, attr, value) {
+    $(containerId).querySelectorAll('button').forEach((b) => b.classList.toggle('active', b.dataset[attr] === value));
+  }
+
+  function setView(v) {
+    view = v;
+    setSegmented('viewSwitch', 'view', v);
+    $('settingsView').style.display = v === 'settings' ? '' : 'none';
+    $('testsView').style.display = v === 'tests' ? '' : 'none';
+    if (v === 'tests' && !$('fieldBody').dataset.loaded) {
+      $('fieldBody').dataset.loaded = '1';
+      loadFieldData();
+    }
+  }
+
+  let toastTimer = null;
+  function toast(msg, isError = false) {
+    const t = $('athleteToast');
+    t.textContent = msg;
+    t.classList.toggle('error', isError);
+    t.style.display = 'block';
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { t.style.display = 'none'; }, 4500);
+  }
+
+  $('viewSwitch').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) setView(b.dataset.view); });
+  $('sportSwitch').addEventListener('click', (e) => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    sport = b.dataset.sport;
+    setSegmented('sportSwitch', 'sport', sport);
+    renderSettings();
+  });
+
+  // Champs de seuil : mis à jour à la frappe (les tableaux de zones suivent).
+  $('settingsBody').addEventListener('input', (e) => {
+    const t = e.target;
+    const f = form[sport];
+    if (!f) return;
+    if (t.id === 'f_threshold_pace') {
+      const secs = C.parseMmSs(t.value);
+      if (secs >= 125 && secs <= 666) f.threshold_pace = round(1000 / secs, 4);
+      else if (!t.value.trim()) f.threshold_pace = null;
+      $('h_threshold_pace').textContent = f.threshold_pace > 0 ? `${round(f.threshold_pace * 3.6, 2)} km/h` : 'Allure invalide (ex. 4:05)';
+      refreshDerived();
+    } else if (t.dataset.num) {
+      const key = t.id.slice(2);
+      const v = t.value === '' ? null : Number(t.value);
+      f[key] = v != null && Number.isFinite(v) ? v : null;
+      if (key === 'max_hr') syncHrTop(f);
+      refreshDerived();
+    }
+  });
+
+  // Tableaux de zones : validés à la sortie du champ (le tableau est alors redessiné).
+  $('settingsBody').addEventListener('change', (e) => {
+    const t = e.target;
+    const f = form[sport];
+    if (!f) return;
+    const kind = t.dataset.kind;
+    if (t.classList.contains('zone-bound')) {
+      const arr = f[`${kind}_zones`];
+      const v = Number(t.value);
+      const i = Number(t.dataset.i);
+      const lo = i > 0 ? arr[i - 1] : 0;
+      const hi = arr[i + 1];
+      if (!(v > lo) || !(v < hi)) toast(`La borne doit être comprise entre ${lo} et ${hi === 999 ? 'la zone ouverte' : hi}.`, true);
+      else arr[i] = v;
+      refreshDerived();
+    } else if (t.classList.contains('zone-name')) {
+      const names = f[`${kind}_zone_names`] || (f[`${kind}_zone_names`] = (f[`${kind}_zones`] || []).map((_, k) => `Zone ${k + 1}`));
+      names[Number(t.dataset.i)] = t.value.trim() || `Zone ${Number(t.dataset.i) + 1}`;
+      updateSaveBar();
+    } else if (t.classList.contains('zone-preset') && t.value) {
+      applyZonePreset(sport, kind, t.value);
+    }
+  });
+
+  $('settingsBody').addEventListener('click', (e) => {
+    const f = form[sport];
+    if (!f) return;
+    const del = e.target.closest('.zone-del');
+    if (del) {
+      const kind = del.dataset.kind;
+      const i = Number(del.dataset.i);
+      const arr = f[`${kind}_zones`];
+      const names = f[`${kind}_zone_names`];
+      // Supprimer la dernière zone : l'avant-dernière devient la zone finale (ouverte / FC max).
+      if (i === arr.length - 1) arr.splice(i - 1, 1);
+      else arr.splice(i, 1);
+      if (names) names.splice(i, 1);
+      if (kind === 'hr') syncHrTop(f);
+      refreshDerived();
+      return;
+    }
+    const add = e.target.closest('.zone-add');
+    if (add) {
+      const kind = add.dataset.kind;
+      const arr = f[`${kind}_zones`] || (f[`${kind}_zones`] = kind === 'hr' ? [f.max_hr || 190] : [999]);
+      const names = f[`${kind}_zone_names`] || (f[`${kind}_zone_names`] = arr.map((_, k) => `Zone ${k + 1}`));
+      // Nouvelle zone insérée avant la zone finale, à mi-chemin de la borne précédente.
+      const n = arr.length;
+      const prev = n >= 2 ? arr[n - 2] : 0;
+      const top = kind === 'hr' ? arr[n - 1] : prev + 20;
+      const mid = round((prev + top) / 2, kind === 'hr' ? 0 : 1);
+      if (!(mid > prev) || !(mid < arr[n - 1])) return toast('Plus de place pour une zone supplémentaire.', true);
+      arr.splice(n - 1, 0, mid);
+      names.splice(n - 1, 0, `Zone ${n}`);
+      refreshDerived();
+      return;
+    }
+    const presetBtn = e.target.closest('.zone-preset-btn');
+    if (presetBtn) applyZonePreset(sport, presetBtn.dataset.kind, presetBtn.dataset.preset);
+  });
+
+  document.addEventListener('click', (e) => {
+    const b = e.target.closest('.apply-btn');
+    if (!b) return;
+    try {
+      applyValues(b.dataset.sport, JSON.parse(b.dataset.values));
+    } catch (_) { /* valeurs illisibles : ignorées */ }
+  });
+
+  $('discardBtn').addEventListener('click', () => {
+    form = { run: clone(loaded.run), ride: clone(loaded.ride) };
+    renderSettings();
+    updateSaveBar();
+  });
+  $('saveBtn').addEventListener('click', openConfirm);
+  $('confirmCancel').addEventListener('click', () => { $('confirmModal').style.display = 'none'; });
+  $('confirmModal').addEventListener('click', (e) => { if (e.target === $('confirmModal')) $('confirmModal').style.display = 'none'; });
+  $('confirmOk').addEventListener('click', confirmSave);
+
+  // Tests
+  $('fieldSport').addEventListener('click', (e) => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    fieldSport = b.dataset.sport;
+    setSegmented('fieldSport', 'sport', fieldSport);
+    $('fieldGapWrap').style.display = fieldSport === 'run' ? '' : 'none';
+    loadFieldData();
+  });
+  $('fieldPeriod').addEventListener('change', loadFieldData);
+  $('fieldGap').addEventListener('change', loadFieldData);
+  $('vdotFormat').addEventListener('change', () => { updateVdotInputs(); renderVdot(); });
+  ['vdotDist', 'vdotTime'].forEach((id) => $(id).addEventListener('input', renderVdot));
+  $('vdotResult').addEventListener('input', (e) => {
+    if (e.target.id !== 'vdotRep') return;
+    const pos = e.target.selectionStart;
+    renderVdot();
+    const rep = $('vdotRep');
+    rep.focus();
+    rep.setSelectionRange(pos, pos);
+  });
+  ['t30Dist', 't30Hr'].forEach((id) => $(id).addEventListener('input', renderT30));
+  ['b20W', 'b20Hr', 'rampW'].forEach((id) => $(id).addEventListener('input', renderBike));
+  $('bikeTestSwitch').addEventListener('click', (e) => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    bikeTest = b.dataset.test;
+    setSegmented('bikeTestSwitch', 'test', bikeTest);
+    $('bike20').style.display = bikeTest === '20' ? '' : 'none';
+    $('bikeRamp').style.display = bikeTest === 'ramp' ? '' : 'none';
+    renderBike();
+  });
+
+  // Changement d'athlète (sélecteur de la barre de navigation).
+  const athleteSelect = $('athleteSelect');
+  if (athleteSelect) {
+    athleteSelect.addEventListener('change', () => {
+      const pending = Object.keys(diffFor('run')).length + Object.keys(diffFor('ride')).length;
+      if (pending && !window.confirm('Des modifications non enregistrées seront perdues. Continuer ?')) {
+        athleteSelect.value = athleteId;
+        return;
+      }
+      athleteId = athleteSelect.value;
+      loaded = null;
+      $('athleteMeta').textContent = 'Chargement des réglages…';
+      $('fieldBody').dataset.loaded = '';
+      loadSettings();
+      if (view === 'tests') { $('fieldBody').dataset.loaded = '1'; loadFieldData(); }
+    });
+  }
+
+  window.addEventListener('beforeunload', (e) => {
+    if (Object.keys(diffFor('run')).length + Object.keys(diffFor('ride')).length) {
+      e.preventDefault();
+      e.returnValue = '';
+    }
+  });
+
+  updateVdotInputs();
+  loadSettings();
+})();

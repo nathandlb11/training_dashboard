@@ -40,8 +40,23 @@ const cache = new TtlCache(5 * 60 * 1000); // 5 minutes, comme le dashboard Stre
 
 const MAX_RATE_LIMIT_RETRIES = 4;
 
+// Lectures identiques en cours (même chemin, mêmes paramètres, même clé) : une seule requête réseau,
+// partagée. Évite de doubler les appels quand plusieurs calculs (ou plusieurs pages ouvertes en même
+// temps) demandent la même donnée avant que la première réponse ne soit en cache.
+const inFlightGets = new Map();
+
 /** Appel authentifié à l'API Intervals.icu avec une clé API personnelle. */
-async function intervalsApiRequest(method, path, apiKey, { params, data, timeout = 30000 } = {}) {
+function intervalsApiRequest(method, path, apiKey, opts = {}) {
+  if (String(method).toUpperCase() !== 'GET') return rawIntervalsApiRequest(method, path, apiKey, opts);
+  const key = JSON.stringify([apiKey, path, opts.params || null]);
+  const pending = inFlightGets.get(key);
+  if (pending) return pending;
+  const p = rawIntervalsApiRequest(method, path, apiKey, opts).finally(() => inFlightGets.delete(key));
+  inFlightGets.set(key, p);
+  return p;
+}
+
+async function rawIntervalsApiRequest(method, path, apiKey, { params, data, timeout = 30000 } = {}) {
   if (!apiKey) {
     throw new Error('Clé API Intervals.icu manquante.');
   }
@@ -149,6 +164,33 @@ async function deleteCalendarEvent(apiKey, athleteId, eventId) {
   return result;
 }
 
+/** Met à jour les réglages d'un sport de l'athlète (seuils, FC, zones). `settingsId` = id du réglage
+ * (ou un type d'activité, ex. 'Run'). Vide le cache : profil et calculs de zones en dépendent. */
+async function updateSportSettings(apiKey, athleteId, settingsId, patch) {
+  const result = await intervalsApiRequest('PUT', `/athlete/${athleteId}/sport-settings/${encodeURIComponent(settingsId)}`, apiKey, {
+    data: patch,
+  });
+  cache.clear();
+  return result;
+}
+
+/**
+ * Courbe de records d'un athlète sur une période (`curves` : '42d', '90d', '180d', '1y'…).
+ * kind : 'pace' (temps par distance ; `gap` = allure ajustée à la pente), 'hr' (FC moyenne max par
+ * durée) ou 'power' (puissance max par durée). Renvoie la réponse brute { list: [courbe], activities }.
+ */
+async function fetchAthleteCurve(apiKey, athleteId, kind, { type, curves = '90d', gap = false } = {}) {
+  const cacheKey = ['curve', apiKey, athleteId, kind, type, curves, gap];
+  const cached = cache.get(cacheKey);
+  if (cached !== undefined) return cached;
+
+  const params = { type, curves };
+  if (kind === 'pace' && gap) params.gap = true;
+  const result = await intervalsApiRequest('GET', `/athlete/${athleteId}/${kind}-curves.json`, apiKey, { params });
+  cache.set(cacheKey, result);
+  return result;
+}
+
 /** Récupère la bibliothèque de séances enregistrée dans Intervals.icu. */
 async function fetchWorkoutLibrary(apiKey, athleteId = '0') {
   const cacheKey = ['workouts', apiKey, athleteId];
@@ -180,6 +222,17 @@ async function fetchActivityIntervals(apiKey, activityId) {
   if (cached !== undefined) return cached;
 
   const result = await intervalsApiRequest('GET', `/activity/${activityId}/intervals`, apiKey);
+  cache.set(cacheKey, result);
+  return result;
+}
+
+/** Activité complète (zones, seuils figés, types de flux disponibles…). */
+async function fetchActivity(apiKey, activityId) {
+  const cacheKey = ['activity', apiKey, activityId];
+  const cached = cache.get(cacheKey);
+  if (cached !== undefined) return cached;
+
+  const result = await intervalsApiRequest('GET', `/activity/${activityId}`, apiKey);
   cache.set(cacheKey, result);
   return result;
 }
@@ -232,6 +285,9 @@ module.exports = {
   deleteCalendarEvent,
   fetchWorkoutFolders,
   fetchWorkoutLibrary,
+  fetchActivity,
+  fetchAthleteCurve,
+  updateSportSettings,
   fetchActivityIntervals,
   fetchActivityStreams,
   fetchAthleteProfile,

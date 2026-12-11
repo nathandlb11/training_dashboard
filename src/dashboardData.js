@@ -1,6 +1,6 @@
 'use strict';
 
-const { fetchIntervalsEvents, fetchCalendarEvents, fetchWellness, fetchAthleteProfile, fetchActivityStreams } = require('./intervalsApi');
+const { fetchIntervalsEvents, fetchCalendarEvents, fetchWellness, fetchAthleteProfile, fetchActivityStreams, fetchActivityIntervals } = require('./intervalsApi');
 const {
   prepareActivities,
   calculateLoadMetrics,
@@ -14,6 +14,7 @@ const {
 const { dateOnly, addDaysIso, weekStartMonday, dateRangeIso, todayIso, compareIso } = require('./dateUtils');
 const { fmtTime, parseDescriptionSteps } = require('./format');
 const sessionLoad = require('./sessionLoad.json');
+const zoneCache = require('./zoneCache');
 
 const NUM = (v, def = 0) => {
   const n = Number(v);
@@ -629,32 +630,37 @@ function referenceTimeline(rows, refFn) {
   return { byWeek, changes, current: prev };
 }
 
+/** Secondes par palier (EF / grise / sub-seuil / VO2) d'une activité d'après icu_zone_times
+ * (7 zones Intervals.icu redistribuées au prorata dans nos 4 paliers %FTP). */
+function powerBucketsFromZoneTimes(a, settings) {
+  // Bornes %FTP propres à l'activité si Intervals.icu les expose, sinon celles du profil.
+  const pctBounds = Array.isArray(a.icu_power_zones) && a.icu_power_zones.length
+    ? a.icu_power_zones
+    : settings && Array.isArray(settings.power_zones) ? settings.power_zones : null;
+  const acc = [0, 0, 0, 0];
+  normalizeZoneTimes(a.icu_zone_times).forEach((z, i) => {
+    if (z.id === 'SS') return; // sweet-spot, hors modèle Coggan à 7 paliers, ignorée
+    if (pctBounds && pctBounds[i] != null) {
+      const lowPct = i === 0 ? 0 : pctBounds[i - 1];
+      splitSecsByBuckets(lowPct, pctBounds[i], z.secs, POWER_BUCKET_BOUNDS).forEach((s, b) => (acc[b] += s));
+    } else {
+      // Pas de %FTP configuré côté athlète : repli grossier par numéro de zone Coggan.
+      const gi = powerFallbackIndex(z.id);
+      if (gi != null) acc[gi] += z.secs;
+    }
+  });
+  return acc;
+}
+
 function buildPowerZoneChartFor(f, canonicalWeeks, profile, typesSet, refType, labelFn) {
   const zoneField = 'icu_zone_times';
   const rows = f.filter((a) => a.date && typesSet.has(normalizeSportKey(a.type)) && Array.isArray(a[zoneField]) && a[zoneField].length);
   const refSettings = sportSettingsFor(profile, refType);
   if (!rows.length) return { weeks: canonicalWeeks, zoneIds: [], sports: [], rows: [], refs: null };
 
-  const agg = aggregateWeeklyBuckets(rows, 4, labelFn, (a) => {
-    const settings = sportSettingsFor(profile, a.type) || refSettings;
-    // Bornes %FTP propres à l'activité si Intervals.icu les expose, sinon celles du profil.
-    const pctBounds = Array.isArray(a.icu_power_zones) && a.icu_power_zones.length
-      ? a.icu_power_zones
-      : settings && Array.isArray(settings.power_zones) ? settings.power_zones : null;
-    const acc = [0, 0, 0, 0];
-    normalizeZoneTimes(a[zoneField]).forEach((z, i) => {
-      if (z.id === 'SS') return; // sweet-spot, hors modèle Coggan à 7 paliers, ignorée
-      if (pctBounds && pctBounds[i] != null) {
-        const lowPct = i === 0 ? 0 : pctBounds[i - 1];
-        splitSecsByBuckets(lowPct, pctBounds[i], z.secs, POWER_BUCKET_BOUNDS).forEach((s, b) => (acc[b] += s));
-      } else {
-        // Pas de %FTP configuré côté athlète : repli grossier par numéro de zone Coggan.
-        const gi = powerFallbackIndex(z.id);
-        if (gi != null) acc[gi] += z.secs;
-      }
-    });
-    return acc;
-  });
+  const agg = aggregateWeeklyBuckets(rows, 4, labelFn, (a) =>
+    powerBucketsFromZoneTimes(a, sportSettingsFor(profile, a.type) || refSettings)
+  );
 
   // FTP figée par Intervals.icu sur chaque activité au moment de son analyse (icu_ftp) : c'est elle
   // qui a servi au calcul de icu_zone_times, donc les semaines avant un test restent sur l'ancienne
@@ -708,40 +714,108 @@ const DEFAULT_PACE_ZONES = [77.5, 87.7, 94.3, 100, 103.4, 111.5, 999]; // défau
 // Référence : allure seuil figée par Intervals.icu sur l'activité ; à défaut (sortie antérieure au
 // réglage), la PLUS ANCIENNE allure seuil connue (pas l'actuelle) : une progression ultérieure ne doit
 // pas réécrire le passé.
-const STREAM_ZONE_CACHE = new Map(); // `${apiKey}|${activityId}|${seuil}` -> { at, value }
-const STREAM_ZONE_TTL_MS = 12 * 60 * 60 * 1000;
 const STREAM_FETCH_CONCURRENCY = 2; // l'API Intervals.icu limite le débit (HTTP 429)
+// Sortie dont le D+ total reste sous ce seuil (m par km) : aucun intervalle ne peut y être vallonné
+// au sens de isHillyInterval, on se passe donc de ses intervalles et de son flux de VAP.
+const FLAT_ACTIVITY_GAIN_M_PER_KM = 5;
 const MIN_MOVING_SPEED = 0.5; // m/s (1,8 km/h) : en dessous, on considère l'athlète à l'arrêt
 const MAX_SAMPLE_GAP_S = 10; // trou d'enregistrement (pause auto) : non compté
 
-function secsByPctBuckets(time, speed, thresholdSpeed, bounds) {
-  const out = new Array(bounds.length + 1).fill(0);
+/** Pente moyenne ou D+ par km (en %) à partir duquel un intervalle CAP n'est plus considéré comme
+ * plat : l'allure y sous-estime (montée) ou surestime (descente) l'intensité réelle. */
+const HILLY_GRADE_PCT = 2;
+
+/** FTP course : figée sur l'activité, sinon celle du réglage CAP de l'athlète. */
+function runFtp(a, settings) {
+  if (a && a.icu_ftp > 0) return a.icu_ftp;
+  return settings && settings.ftp > 0 ? settings.ftp : null;
+}
+
+/**
+ * Grandeur utilisée sur les portions VALLONNÉES d'une sortie CAP (le plat reste à l'allure) :
+ * puissance si elle est mesurée et qu'une FTP course est renseignée, sinon VAP (vitesse ajustée à la
+ * pente, `ga_velocity` / `gap` d'Intervals.icu). Ne dépend pas du type d'activité (route / trail),
+ * souvent mal renseigné : c'est la pente qui décide.
+ */
+function runHillBasis(a, settings) {
+  const hasWatts = !a.icu_ignore_power && (!Array.isArray(a.stream_types) || a.stream_types.includes('watts'));
+  return hasWatts && runFtp(a, settings) ? 'watts' : 'gap';
+}
+
+/** Intervalle (icu_intervals) vallonné : pente moyenne ou D+ par km au-delà de HILLY_GRADE_PCT. */
+function isHillyInterval(iv) {
+  const dist = Number(iv.distance) || 0;
+  if (!(dist > 0)) return false;
+  const gradePct = Math.abs(Number(iv.average_gradient) || 0) * 100;
+  const gainPct = ((Number(iv.total_elevation_gain) || 0) / dist) * 100;
+  return Math.max(gradePct, gainPct) >= HILLY_GRADE_PCT;
+}
+
+/** Plages d'échantillons [start_index, end_index] des intervalles vallonnés d'une activité. */
+function hillyRanges(intervals) {
+  return (Array.isArray(intervals) ? intervals : [])
+    .filter((iv) => Number.isInteger(iv.start_index) && Number.isInteger(iv.end_index) && isHillyInterval(iv))
+    .map((iv) => [iv.start_index, iv.end_index]);
+}
+
+/**
+ * Secondes par palier d'une sortie CAP, seconde par seconde : allure (velocity_smooth / vitesse seuil),
+ * sauf dans les intervalles vallonnés (`ranges`, voir isHillyInterval) où l'on prend la VAP
+ * (ga_velocity / vitesse seuil) ou la puissance (watts / FTP course). Décision par intervalle et non
+ * par échantillon : la pente seconde par seconde, tirée d'une altitude GPS bruitée, signale à tort
+ * une bonne partie d'une sortie plate. Échantillons à l'arrêt ou après un trou d'enregistrement
+ * ignorés. Renvoie { secs: [4], hillySecs } ou null.
+ */
+function runSecsByZone(st, threshold, { hillBasis = 'gap', ftp = null, ranges = [] } = {}) {
+  const { time, velocity_smooth: speed } = st;
   if (!Array.isArray(time) || !Array.isArray(speed)) return null;
   const n = Math.min(time.length, speed.length);
+  const hillValues = hillBasis === 'watts' ? st.watts : st.ga_velocity;
+  const hilly = new Uint8Array(n);
+  if (Array.isArray(hillValues)) {
+    for (const [a, b] of ranges) for (let i = Math.max(0, a); i <= Math.min(n - 1, b); i++) hilly[i] = 1;
+  }
+  const secs = [0, 0, 0, 0];
+  let hillySecs = 0;
   for (let i = 1; i < n; i++) {
     const dt = time[i] - time[i - 1];
     const v = speed[i];
     if (!(dt > 0) || dt > MAX_SAMPLE_GAP_S || !(v >= MIN_MOVING_SPEED)) continue;
-    const pct = (v / thresholdSpeed) * 100;
-    let b = 0;
-    while (b < bounds.length && pct > bounds[b]) b++; // borne haute incluse dans la zone
-    out[b] += dt;
+    let bucket;
+    const hv = hilly[i] ? hillValues[i] : null;
+    if (hilly[i] && Number.isFinite(hv)) {
+      bucket = hillBasis === 'watts'
+        ? bucketIndex((hv / ftp) * 100, POWER_BUCKET_BOUNDS)
+        : bucketIndex((hv / threshold) * 100, PACE_BUCKET_BOUNDS, true);
+      hillySecs += dt;
+    } else {
+      bucket = bucketIndex((v / threshold) * 100, PACE_BUCKET_BOUNDS, true); // borne haute incluse
+    }
+    secs[bucket] += dt;
   }
-  return out;
+  return { secs, hillySecs };
 }
 
-async function streamPaceBuckets(apiKey, activity, thresholdSpeed) {
-  const key = `pace|${apiKey}|${activity.id}|${thresholdSpeed}|${PACE_BUCKET_BOUNDS.join(',')}`;
-  const hit = STREAM_ZONE_CACHE.get(key);
-  if (hit && Date.now() - hit.at < STREAM_ZONE_TTL_MS) return hit.value;
+/** Temps par palier d'une sortie CAP depuis ses flux et ses intervalles (voir runSecsByZone), mis en
+ * cache. `ftp` n'est utilisé que si `hillBasis` = 'watts'. */
+async function streamRunBuckets(apiKey, activity, threshold, { hillBasis = 'gap', ftp = null } = {}) {
+  const key = zoneCache.cacheKey(apiKey, 'run3', activity.id, threshold, hillBasis, ftp);
+  const hit = zoneCache.get(key);
+  if (hit !== undefined) return hit;
   let value = null;
   try {
-    const st = await fetchActivityStreams(apiKey, activity.id, ['time', 'velocity_smooth']);
-    value = secsByPctBuckets(st.time, st.velocity_smooth, thresholdSpeed, PACE_BUCKET_BOUNDS);
+    const dist = Number(activity.distance) || 0;
+    const flat = dist > 0 && ((Number(activity.total_elevation_gain) || 0) / dist) * 1000 < FLAT_ACTIVITY_GAIN_M_PER_KM;
+    const hillField = hillBasis === 'watts' ? 'watts' : 'ga_velocity';
+    const [st, iv] = await Promise.all([
+      fetchActivityStreams(apiKey, activity.id, flat ? ['time', 'velocity_smooth'] : ['time', 'velocity_smooth', hillField]),
+      flat ? null : fetchActivityIntervals(apiKey, activity.id),
+    ]);
+    value = runSecsByZone(st, threshold, { hillBasis, ftp, ranges: hillyRanges(iv && iv.icu_intervals) });
   } catch (e) {
     return null; // échec ponctuel : ne pas mettre en cache, on réessaiera au prochain chargement
   }
-  STREAM_ZONE_CACHE.set(key, { at: Date.now(), value });
+  zoneCache.set(key, value);
   return value;
 }
 
@@ -756,6 +830,35 @@ async function mapWithConcurrency(items, limit, fn) {
   }
   await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
   return results;
+}
+
+/** Secours sans flux de vitesse : zones d'allure Intervals.icu (7 zones) redistribuées au prorata
+ * dans nos 4 paliers. null si l'activité n'expose pas de temps par zone. */
+function paceBucketsFromZoneTimes(a, field, settings) {
+  const times = normalizeZoneTimes(a[field]);
+  if (!times.length) return null;
+  const pct = Array.isArray(a.pace_zones) && a.pace_zones.length
+    ? a.pace_zones
+    : settings && Array.isArray(settings.pace_zones) && settings.pace_zones.length ? settings.pace_zones : DEFAULT_PACE_ZONES;
+  const acc = [0, 0, 0, 0];
+  times.forEach((z, i) => {
+    if (pct[i] == null) return;
+    const lowPct = i === 0 ? 0 : pct[i - 1];
+    splitSecsByBuckets(lowPct, pct[i], z.secs, PACE_BUCKET_BOUNDS).forEach((s, b) => (acc[b] += s));
+  });
+  return acc;
+}
+
+/** Secours sans flux : zones Intervals.icu redistribuées au prorata ; zones de VAP pour une sortie
+ * vallonnée dans son ensemble (D+ par km au-delà de HILLY_GRADE_PCT), zones d'allure sinon. */
+function runBucketsFromZoneTimes(a, settings) {
+  const dist = Number(a.distance) || 0;
+  const hilly = dist > 0 && ((Number(a.total_elevation_gain) || 0) / dist) * 100 >= HILLY_GRADE_PCT;
+  if (hilly) {
+    const g = paceBucketsFromZoneTimes(a, 'gap_zone_times', settings);
+    if (g) return g;
+  }
+  return paceBucketsFromZoneTimes(a, 'pace_zone_times', settings);
 }
 
 async function buildPaceZoneChart(f, canonicalWeeks, profile, apiKey, plannedCtx) {
@@ -775,8 +878,11 @@ async function buildPaceZoneChart(f, canonicalWeeks, profile, apiKey, plannedCtx
     const withStream = runRows.filter(
       (a) => a.id != null && thresholdFor(a) > 0 && (!Array.isArray(a.stream_types) || a.stream_types.includes('velocity_smooth'))
     );
-    const computed = await mapWithConcurrency(withStream, STREAM_FETCH_CONCURRENCY, (a) => streamPaceBuckets(apiKey, a, thresholdFor(a)));
-    withStream.forEach((a, i) => computed[i] && fromStreams.set(a.id, computed[i]));
+    const computed = await mapWithConcurrency(withStream, STREAM_FETCH_CONCURRENCY, (a) => {
+      const settings = sportSettingsFor(profile, a.type) || refSettings;
+      return streamRunBuckets(apiKey, a, thresholdFor(a), { hillBasis: runHillBasis(a, settings), ftp: runFtp(a, settings) });
+    });
+    withStream.forEach((a, i) => computed[i] && fromStreams.set(a.id, computed[i].secs));
   }
 
   function bucketsFor(field) {
@@ -784,19 +890,7 @@ async function buildPaceZoneChart(f, canonicalWeeks, profile, apiKey, plannedCtx
       const s = fromStreams.get(a.id);
       if (s) return s;
       // Secours : zones Intervals.icu redistribuées au prorata dans nos 4 zones.
-      const times = normalizeZoneTimes(a[field]);
-      if (!times.length) return null;
-      const settings = sportSettingsFor(profile, a.type) || refSettings;
-      const pct = Array.isArray(a.pace_zones) && a.pace_zones.length
-        ? a.pace_zones
-        : settings && Array.isArray(settings.pace_zones) && settings.pace_zones.length ? settings.pace_zones : DEFAULT_PACE_ZONES;
-      const acc = [0, 0, 0, 0];
-      times.forEach((z, i) => {
-        if (pct[i] == null) return;
-        const lowPct = i === 0 ? 0 : pct[i - 1];
-        splitSecsByBuckets(lowPct, pct[i], z.secs, PACE_BUCKET_BOUNDS).forEach((s, b) => (acc[b] += s));
-      });
-      return acc;
+      return runBucketsFromZoneTimes(a, sportSettingsFor(profile, a.type) || refSettings);
     };
   }
 
@@ -839,6 +933,19 @@ function flattenWorkoutSteps(steps, mult = 1, out = []) {
     if (!s) continue;
     if (Array.isArray(s.steps) && s.steps.length) flattenWorkoutSteps(s.steps, mult * (s.reps > 0 ? s.reps : 1), out);
     else if (s.duration > 0) out.push({ step: s, secs: s.duration * mult });
+  }
+  return out;
+}
+
+/** Comme flattenWorkoutSteps, mais en déroulant les répétitions (8x [2m, 1m] -> 16 étapes) au lieu
+ * de multiplier leur durée : sert au déroulé chronologique d'une séance (même total par zone). */
+function unrollWorkoutSteps(steps, out = []) {
+  for (const s of Array.isArray(steps) ? steps : []) {
+    if (!s) continue;
+    if (Array.isArray(s.steps) && s.steps.length) {
+      const reps = s.reps > 0 ? Math.min(s.reps, 200) : 1;
+      for (let r = 0; r < reps; r++) unrollWorkoutSteps(s.steps, out);
+    } else if (s.duration > 0) out.push({ step: s, secs: s.duration });
   }
   return out;
 }
@@ -1064,17 +1171,136 @@ function classifyPlannedSessions(profile, sessions) {
     if (!isRun && !isBike) continue;
     const settings = sportSettingsFor(profile, s.type) || sportSettingsFor(profile, isBike ? 'Ride' : 'Run');
     const steps = s.workoutDoc && Array.isArray(s.workoutDoc.steps) && s.workoutDoc.steps.length
-      ? flattenWorkoutSteps(s.workoutDoc.steps)
+      ? unrollWorkoutSteps(s.workoutDoc.steps)
       : stepsFromDescription(s.description, isBike);
     if (!steps.length) continue;
     const minutes = [0, 0, 0, 0];
+    const profileSteps = []; // déroulé de la séance, étapes consécutives de même palier fusionnées
     for (const { step, secs } of steps) {
       const { bucket } = isBike ? classifyBikeStep(step, settings) : classifyRunStep(step, settings);
       minutes[bucket] += secs / 60;
+      const last = profileSteps[profileSteps.length - 1];
+      if (last && last.zone === bucket) last.min += secs / 60;
+      else profileSteps.push({ zone: bucket, min: secs / 60 });
     }
-    out[s.key] = { sport: isBike ? 'Vélo' : 'CAP', minutes: minutes.map((m) => Math.round(m * 10) / 10) };
+    out[s.key] = {
+      sport: isBike ? 'Vélo' : 'CAP',
+      minutes: minutes.map((m) => Math.round(m * 10) / 10),
+      steps: profileSteps.map((p) => ({ zone: p.zone, min: Math.round(p.min * 10) / 10 })),
+      ...zoneReference(isBike, settings),
+    };
   }
   return out;
+}
+
+const fmtPaceSecs = (secs) => {
+  const t = Math.round(secs);
+  return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`;
+};
+
+/**
+ * Référence de l'athlète et bornes de nos 4 zones traduites dans son unité, pour l'affichage :
+ * CAP -> allures (min/km) depuis la vitesse au seuil (m/s), vélo -> watts depuis la FTP.
+ * `thresholdSpeed` / `ftp` peuvent forcer la valeur figée sur une activité réalisée.
+ * { ref: '4:05/km' | '250 W' | null, bounds: [4 libellés] | null }.
+ */
+function zoneReference(isBike, settings, { thresholdSpeed, ftp } = {}) {
+  if (isBike) {
+    const f = ftp > 0 ? ftp : settings && settings.ftp > 0 ? settings.ftp : null;
+    if (!f) return { ref: null, bounds: null };
+    const w = POWER_BUCKET_BOUNDS.map((p) => Math.round((f * p) / 100));
+    return { ref: `FTP ${Math.round(f)} W`, bounds: [`< ${w[0]} W`, `${w[0]}–${w[1]} W`, `${w[1]}–${w[2]} W`, `> ${w[2]} W`] };
+  }
+  const v = thresholdSpeed > 0 ? thresholdSpeed : settings && settings.threshold_pace > 0 ? settings.threshold_pace : null;
+  if (!v) return { ref: null, bounds: null };
+  const p = PACE_BUCKET_BOUNDS.map((pct) => fmtPaceSecs(1000 / ((v * pct) / 100)));
+  return {
+    ref: `seuil ${fmtPaceSecs(1000 / v)}/km`,
+    bounds: [`> ${p[0]}/km`, `${p[0]}–${p[1]}/km`, `${p[1]}–${p[2]}/km`, `< ${p[2]}/km`],
+  };
+}
+
+/**
+ * Temps par zone d'UNE activité réalisée (analyse avancée du calendrier), mêmes calculs que le
+ * graphique "Travail par zone" : CAP seconde par seconde depuis le flux de vitesse (secours :
+ * pace_zone_times au prorata), vélo depuis icu_zone_times. `intervals` (icu_intervals bruts) reçoivent
+ * chacun un palier d'après leur allure / puissance moyenne.
+ * Renvoie { sport, minutes: [4], source: 'stream' | 'approx', ref, bounds, intervalZones: [palier|null] }
+ * ou null (autre sport, pas de référence ni de temps par zone).
+ */
+async function realizedActivityZones(apiKey, activity, profile, intervals = []) {
+  if (!activity) return null;
+  const key = normalizeSportKey(activity.type);
+  const isRun = RUN_TRAIL.has(key);
+  const isBike = BIKE_TYPES.has(key);
+  if (!isRun && !isBike) return null;
+  const settings = sportSettingsFor(profile, activity.type) || sportSettingsFor(profile, isBike ? 'Ride' : 'Run');
+
+  let secs = null;
+  let source = 'stream';
+  let basis = 'power'; // vélo : puissance ; CAP : grandeur des portions vallonnées (gap | watts)
+  let hillyMin = 0; // CAP : minutes passées en côte / descente, classées à la VAP ou à la puissance
+  let intervalZones = intervals.map(() => null);
+  let intervalBases = intervals.map(() => null);
+  let reference;
+
+  if (isRun) {
+    if (activity.ignore_pace) return null;
+    // Seuil figé sur l'activité (celui en vigueur à la date de la sortie), sinon réglage actuel.
+    const threshold = activity.threshold_pace > 0 ? activity.threshold_pace : settings && settings.threshold_pace > 0 ? settings.threshold_pace : null;
+    basis = runHillBasis(activity, settings);
+    const ftp = runFtp(activity, settings);
+    const hasStream = !Array.isArray(activity.stream_types) || activity.stream_types.includes('velocity_smooth');
+    if (threshold && hasStream && activity.id != null) {
+      const r = await streamRunBuckets(apiKey, activity, threshold, { hillBasis: basis, ftp });
+      if (r) {
+        secs = r.secs;
+        hillyMin = Math.round(r.hillySecs / 60);
+      }
+    }
+    if (!secs) {
+      secs = runBucketsFromZoneTimes(activity, settings);
+      source = 'approx';
+    }
+    // Palier de chaque intervalle : allure sur le plat ; VAP (ou puissance moyenne) s'il est vallonné.
+    intervalBases = intervals.map((iv) => {
+      if (!isHillyInterval(iv)) return 'pace';
+      if (basis === 'watts' && iv.average_watts > 0) return 'watts';
+      return iv.gap > 0 ? 'gap' : 'pace';
+    });
+    intervalZones = intervals.map((iv, k) => {
+      const b = intervalBases[k];
+      if (b === 'watts') return bucketIndex((iv.average_watts / ftp) * 100, POWER_BUCKET_BOUNDS);
+      const speed = b === 'gap' ? iv.gap : iv.average_speed;
+      return threshold && speed > 0 ? bucketIndex((speed / threshold) * 100, PACE_BUCKET_BOUNDS, true) : null;
+    });
+    reference = zoneReference(false, settings, { thresholdSpeed: threshold });
+    if (basis === 'watts' && ftp && reference.ref) reference.ref = `${reference.ref} · FTP CAP ${Math.round(ftp)} W`;
+  } else {
+    if (normalizeZoneTimes(activity.icu_zone_times).length) secs = powerBucketsFromZoneTimes(activity, settings);
+    source = 'approx';
+    const ftp = activity.icu_ftp > 0 ? activity.icu_ftp : settings && settings.ftp > 0 ? settings.ftp : null;
+    if (ftp) {
+      intervalZones = intervals.map((iv) =>
+        iv.average_watts > 0 ? bucketIndex((iv.average_watts / ftp) * 100, POWER_BUCKET_BOUNDS) : null
+      );
+    }
+    reference = zoneReference(true, settings, { ftp });
+  }
+
+  if (!secs || !secs.some((v) => v > 0)) {
+    return intervalZones.some((z) => z != null) ? { sport: isBike ? 'Vélo' : 'CAP', minutes: null, source, basis, hillyMin, ...reference, intervalZones, intervalBases } : null;
+  }
+  return {
+    sport: isBike ? 'Vélo' : 'CAP',
+    minutes: secs.map((v) => Math.round((v / 60) * 10) / 10),
+    source,
+    basis,
+    hillyMin,
+    ...reference,
+    intervalZones,
+    intervalBases,
+  };
 }
 
 /** Minutes réalisées par zone et par semaine (CAP : allure seconde par seconde ; vélo : puissance),
@@ -1247,6 +1473,14 @@ async function buildDashboardData({
   types,
   forecastWeeks = 52,
 }) {
+  // Toutes les lectures indépendantes partent en même temps : les appels faits plus bas (calendrier,
+  // profil, bien-être) retrouvent la requête déjà en cours ou sa réponse en cache.
+  const forecastEnd = addDaysIso(weekStartMonday(todayIso()), forecastWeeks * 7 - 1);
+  const ignore = () => {};
+  fetchCalendarEvents(apiKey, historyStart, forecastEnd, athleteId).catch(ignore);
+  fetchAthleteProfile(apiKey, athleteId).catch(ignore);
+  fetchWellness(apiKey, historyStart, historyEnd, athleteId).catch(ignore);
+
   const rawEvents = await fetchIntervalsEvents(apiKey, historyStart, historyEnd, athleteId);
   const df = prepareActivities(rawEvents);
 
@@ -1285,7 +1519,6 @@ async function buildDashboardData({
     // Aligné sur le lundi de la semaine en cours : sinon, quand "aujourd'hui" n'est pas un lundi,
     // la dernière semaine de projection est coupée en milieu de semaine et les séances planifiées
     // en fin de semaine (jeudi-dimanche) sont exclues du fetch -> semaine sous-estimée (km/D+/heures/ACWR).
-    const forecastEnd = addDaysIso(weekStartMonday(todayIso()), forecastWeeks * 7 - 1);
     futureRaw = await fetchCalendarEvents(apiKey, historyStart, forecastEnd, athleteId);
     forecast = buildForecast(futureRaw);
   } catch (e) {
@@ -1478,4 +1711,4 @@ async function buildDashboardData({
   };
 }
 
-module.exports = { buildDashboardData, classifyPlannedSessions, buildRealizedZoneHistory };
+module.exports = { buildDashboardData, classifyPlannedSessions, buildRealizedZoneHistory, realizedActivityZones };
