@@ -1,7 +1,9 @@
 // Widget iPhone « Semaine » — app Scriptable (scriptable.app)
 //
 // Séances de la semaine en cours (planifiées + réalisées), avancement de la charge et des séances.
-// Tailles : petite (aujourd'hui), moyenne (frise lundi → dimanche), grande (détail par jour).
+// Tailles : petite (séance du jour en détail), moyenne (frise lundi → dimanche), grande (détail
+// par jour). Petite et grande montrent le déroulé de chaque séance planifiée, comme le calendrier :
+// une barre par étape, largeur = durée, hauteur / couleur = zone (EF, zone grise, sub-seuil, VO2).
 // Mode clair / sombre automatique. Un appui ouvre la page Planification du dashboard.
 //
 // Installation :
@@ -38,6 +40,9 @@ const C = {
   gray: new Color("#8E99AB"),
   track: new Color("#8E99AB", 0.22),
 };
+
+// Mêmes zones et couleurs que le calendrier du dashboard (EF, zone grise, sub-seuil, VO2).
+const ZONE_COLORS = [new Color("#3B82F6"), new Color("#94A3B8"), new Color("#F59E0B"), new Color("#EF4444")];
 
 const STATUS = {
   done: { color: C.green, solid: true },
@@ -306,6 +311,52 @@ function barImage(progress, marker, color, width, height) {
   return ctx.getImage();
 }
 
+/** Déroulé d'une séance (steps : [{ zone, min }]) : une barre par étape, largeur = durée,
+ * hauteur / couleur = zone — même rendu que le profil des séances du calendrier. */
+function profileImage(steps, width, height) {
+  const W = width * SCALE;
+  const H = height * SCALE;
+  const gap = SCALE; // 1 pt entre deux étapes
+  const ctx = new DrawContext();
+  ctx.size = new Size(W, H);
+  ctx.opaque = false;
+  ctx.respectScreenScale = false;
+  const total = steps.reduce((a, st) => a + st.min, 0);
+  const usable = W - gap * (steps.length - 1);
+  const minW = 2 * SCALE;
+  let x = 0;
+  for (const st of steps) {
+    const w = Math.max(minW, (usable * st.min) / total);
+    const h = H * (0.4 + 0.2 * st.zone);
+    const r = Math.min(2 * SCALE, w / 2);
+    const path = new Path();
+    path.addRoundedRect(new Rect(x, H - h, w, h), r, r);
+    ctx.addPath(path);
+    ctx.setFillColor(ZONE_COLORS[st.zone] || C.gray);
+    ctx.fillPath();
+    ctx.fillRect(new Rect(x, H - h / 2, w, h / 2)); // coins arrondis en haut seulement
+    x += w + gap;
+  }
+  return ctx.getImage();
+}
+
+const hasSteps = (s) => Array.isArray(s.steps) && s.steps.some((st) => st.min > 0);
+
+/** Profil de séance dans un cadre arrondi (fond « surface »), à la taille donnée. */
+function addProfile(parent, s, width, height) {
+  const pad = height >= 24 ? 4 : 2;
+  const box = parent.addStack();
+  box.size = new Size(width, height);
+  box.cornerRadius = height >= 24 ? 8 : 5;
+  if (!hasSteps(s)) return box; // espace réservé : garde les colonnes alignées
+  box.backgroundColor = C.surface;
+  box.setPadding(pad, pad, pad, pad);
+  box.bottomAlignContent();
+  const img = box.addImage(profileImage(s.steps, width - 2 * pad, height - 2 * pad));
+  img.imageSize = new Size(width - 2 * pad, height - 2 * pad);
+  return box;
+}
+
 // =========================================================
 // COMPOSANTS
 // =========================================================
@@ -333,7 +384,7 @@ function addRing(parent, m, diameter, lineWidth, fontSize) {
   ring.size = new Size(diameter, diameter);
   ring.backgroundImage = ringImage(m.progress, m.markerProgress, paceColor(m), diameter, lineWidth);
   ring.centerAlignContent();
-  addText(ring, `${Math.round(m.progress * 100)}%`, Font.boldRoundedSystemFont(fontSize), C.text, { scale: 0.6 });
+  if (fontSize) addText(ring, `${Math.round(m.progress * 100)}%`, Font.boldRoundedSystemFont(fontSize), C.text, { scale: 0.6 });
   return ring;
 }
 
@@ -396,56 +447,72 @@ function addHeader(w, m) {
 // =========================================================
 // TAILLES
 // =========================================================
+/** Petite taille : séance(s) du jour en détail — ou la prochaine séance les jours de repos. */
 function buildSmall(w, m) {
+  const CONTENT_W = 130;
+
+  // Bandeau compact : anneau, séances réalisées / planifiées, % de charge, semaine.
   const top = w.addStack();
   top.centerAlignContent();
-  addRing(top, m, 42, 5, 11);
-  top.addSpacer(8);
-  const col = top.addStack();
-  col.layoutVertically();
-  addText(col, `SEM. ${isoWeek(m.weekStart)}`, Font.semiboldSystemFont(10), C.text2);
-  addText(col, `${m.doneCount}/${m.plannedCount}`, Font.boldRoundedSystemFont(20), C.text);
+  addRing(top, m, 22, 3, 0);
+  top.addSpacer(7);
+  addText(top, `${m.doneCount}/${m.plannedCount}`, Font.boldRoundedSystemFont(15), C.text);
+  top.addSpacer(5);
+  addText(top, `${Math.round(m.progress * 100)}%`, Font.semiboldRoundedSystemFont(11), paceColor(m));
   top.addSpacer();
+  addText(top, `S${isoWeek(m.weekStart)}`, Font.semiboldSystemFont(10), C.text2);
 
   w.addSpacer();
   const todayDay = m.days.find((d) => d.isToday);
-  const list = todayDay ? todayDay.sessions : [];
+  let list = todayDay ? todayDay.sessions.slice(0, 2) : [];
+  let label = "AUJOURD'HUI";
+  if (!list.length) {
+    const next = m.sessions.find((s) => s.date > m.today && !s.done);
+    if (!next) {
+      const rest = w.addStack();
+      rest.centerAlignContent();
+      const img = symbol(["moon.zzz.fill", "moon.fill"], 13);
+      if (img) {
+        const wi = rest.addImage(img);
+        wi.imageSize = new Size(15, 15);
+        wi.tintColor = C.text2;
+        rest.addSpacer(5);
+      }
+      addText(rest, "Repos", Font.semiboldRoundedSystemFont(14), C.text);
+      w.addSpacer();
+      return;
+    }
+    list = [next];
+    label = `ENSUITE · ${DAY_SHORT[dayIndex(next.date)]} ${parseIso(next.date).getDate()}`;
+  }
 
-  if (list.length) {
-    addText(w, "AUJOURD'HUI", Font.semiboldSystemFont(9), C.text3);
-    w.addSpacer(4);
-    list.slice(0, 2).forEach((s, i) => {
-      if (i) w.addSpacer(5);
-      const row = w.addStack();
-      row.centerAlignContent();
-      addSportTile(row, s, 24);
-      row.addSpacer(7);
+  addText(w, label, Font.semiboldSystemFont(9), C.text3);
+  w.addSpacer(4);
+  const compact = list.length > 1;
+  list.forEach((s, i) => {
+    if (i) w.addSpacer(6);
+    const secs = s.done ? s.realSecs : s.plannedSecs;
+    const load = s.done ? s.realLoad : s.plannedLoad;
+    const row = w.addStack();
+    row.centerAlignContent();
+    addSportTile(row, s, compact ? 18 : 22);
+    row.addSpacer(6);
+    if (compact) {
+      addText(row, s.name || s.type || "Séance", Font.semiboldSystemFont(11), C.text, { scale: 0.75 });
+      row.addSpacer(4);
+      addText(row, fmtDuration(secs), Font.mediumRoundedSystemFont(10), C.text2);
+    } else {
       const c = row.addStack();
       c.layoutVertically();
       addText(c, s.name || s.type || "Séance", Font.semiboldSystemFont(12), C.text, { scale: 0.75 });
-      const secs = s.done ? s.realSecs : s.plannedSecs;
-      const load = s.done ? s.realLoad : s.plannedLoad;
       addText(c, [fmtDuration(secs), load != null ? `${load}` : null].filter(Boolean).join(" · "), Font.mediumSystemFont(10), C.text2);
-    });
-    return;
-  }
-
-  const rest = w.addStack();
-  rest.centerAlignContent();
-  const img = symbol(["moon.zzz.fill", "moon.fill"], 13);
-  if (img) {
-    const wi = rest.addImage(img);
-    wi.imageSize = new Size(15, 15);
-    wi.tintColor = C.text2;
-    rest.addSpacer(5);
-  }
-  addText(rest, "Repos", Font.semiboldRoundedSystemFont(14), C.text);
-  const next = m.sessions.find((s) => s.date > m.today && !s.done);
-  if (next) {
-    w.addSpacer(4);
-    addText(w, `Ensuite · ${DAY_SHORT[dayIndex(next.date)].toLowerCase()}.`, Font.mediumSystemFont(10), C.text2);
-    addText(w, next.name || next.type || "Séance", Font.semiboldSystemFont(11), C.text, { scale: 0.75 });
-  }
+    }
+    if (hasSteps(s)) {
+      w.addSpacer(compact ? 3 : 5);
+      addProfile(w, s, CONTENT_W, compact ? 16 : 34);
+    }
+  });
+  w.addSpacer();
 }
 
 function buildMedium(w, m) {
@@ -505,6 +572,7 @@ function buildLarge(w, m) {
 
     const list = row.addStack();
     list.layoutVertically();
+    list.size = new Size(256, 0); // largeur fixe : profils et durées alignés d'une ligne à l'autre
     if (!d.sessions.length) addText(list, "Repos", Font.mediumSystemFont(12), C.text3);
     d.sessions.slice(0, maxPerDay).forEach((s, k) => {
       if (k) list.addSpacer(2);
@@ -512,9 +580,15 @@ function buildLarge(w, m) {
       line.centerAlignContent();
       addSportTile(line, s, 18);
       line.addSpacer(7);
-      addText(line, s.name || s.type || "Séance", Font.semiboldSystemFont(12), s.status === "missed" ? C.text2 : C.text, { scale: 0.8 });
+      addText(line, s.name || s.type || "Séance", Font.semiboldSystemFont(12), s.status === "missed" ? C.text2 : C.text, { scale: 0.75 });
+      line.addSpacer();
       line.addSpacer(6);
-      addText(line, fmtDuration(s.done ? s.realSecs : s.plannedSecs), Font.mediumRoundedSystemFont(11), C.text2);
+      addProfile(line, s, 78, 18);
+      line.addSpacer(6);
+      const dur = line.addStack();
+      dur.size = new Size(32, 0);
+      dur.addSpacer();
+      addText(dur, fmtDuration(s.done ? s.realSecs : s.plannedSecs), Font.mediumRoundedSystemFont(11), C.text2);
     });
     const more = d.sessions.length - maxPerDay;
     if (more > 0) {

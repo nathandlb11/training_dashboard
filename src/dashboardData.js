@@ -169,7 +169,9 @@ function buildForecast(rawFutureEvents) {
  * `paired_activity_id` (lien Intervals.icu vers l'activité réelle) ; les activités réelles de la
  * semaine non liées à un événement planifié sont ajoutées à part (séances "hors plan").
  */
-function buildCurrentWeekSessions(rawFutureEvents, df) {
+/** Séances de la semaine en cours. `zonesById` (optionnel, résultat de classifyPlannedSessions par id
+ * d'événement) ajoute à chaque séance planifiée son déroulé par zone (`steps`, widget iOS). */
+function buildCurrentWeekSessions(rawFutureEvents, df, zonesById = null) {
   const today = todayIso();
   const weekStart = weekStartMonday(today);
   const weekEnd = addDaysIso(weekStart, 6);
@@ -213,6 +215,7 @@ function buildCurrentWeekSessions(rawFutureEvents, df) {
       realLoad: real ? Math.round(real.foster_load) : null,
       realTime: real ? fmtTime(real.moving_time) : null,
       realSecs: real ? real.moving_time : null,
+      ...(zonesById ? { steps: (e.id != null && zonesById[String(e.id)] && zonesById[String(e.id)].steps) || null } : {}),
     };
   });
 
@@ -1759,15 +1762,22 @@ async function buildDashboardData({
 }
 
 /** Données du widget iOS "Semaine" : uniquement la semaine en cours (calendrier + activités de lundi
- * à dimanche), soit 2 lectures Intervals.icu légères au lieu de tout le dashboard. */
+ * à dimanche, profil pour les zones), au lieu de tout le dashboard. Chaque séance planifiée porte son
+ * déroulé par zone (`steps` : [{ zone, min }]), comme le profil affiché dans le calendrier. */
 async function buildWeekWidgetData({ apiKey, athleteId = '0' }) {
   const weekStart = weekStartMonday(todayIso());
   const weekEnd = addDaysIso(weekStart, 6);
-  const [events, activities] = await Promise.all([
+  const [events, activities, profile] = await Promise.all([
     fetchCalendarEvents(apiKey, weekStart, weekEnd, athleteId),
     fetchIntervalsEvents(apiKey, weekStart, weekEnd, athleteId),
+    fetchAthleteProfile(apiKey, athleteId).catch(() => null),
   ]);
-  return { currentWeekSessions: buildCurrentWeekSessions(events, prepareActivities(activities)) };
+  const planned = (events || []).filter((e) => e.id != null && ['WORKOUT', 'PLAN'].includes(String(e.category || '').toUpperCase()));
+  const zonesById = classifyPlannedSessions(
+    profile,
+    planned.map((e) => ({ key: String(e.id), type: e.type, description: e.description, workoutDoc: e.workout_doc }))
+  );
+  return { currentWeekSessions: buildCurrentWeekSessions(events, prepareActivities(activities), zonesById) };
 }
 
 module.exports = { buildDashboardData, buildWeekWidgetData, classifyPlannedSessions, buildRealizedZoneHistory, realizedActivityZones };

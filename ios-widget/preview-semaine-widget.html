@@ -63,6 +63,8 @@
   .lrow .date .l { font-size: 8px; font-weight: 600; color: var(--text2); }
   .lrow .date .n { font-size: 14px; font-weight: 700; }
   .lrow.today .date .l, .lrow.today .date .n { color: var(--orange); }
+  .profile { display: flex; align-items: flex-end; gap: 1px; background: var(--surface); flex: none; }
+  .profile span { min-width: 2px; border-radius: 2px 2px 0 0; }
   .bar { height: 6px; border-radius: 3px; background: var(--track); position: relative; overflow: hidden; }
   .bar i { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 3px; }
   .bar b { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--gray); }
@@ -90,15 +92,25 @@
 const TODAY = "2026-12-10"; // jeudi
 const WEEK_START = "2026-12-07";
 const SESSIONS = [
-  { date: "2026-12-07", name: "Sortie longue", type: "Run", planned: true, done: true, status: "done", plannedLoad: 320, realLoad: 340, plannedSecs: 5400, realSecs: 5700 },
+  { date: "2026-12-07", name: "Sortie longue", type: "Run", planned: true, done: true, status: "done", plannedLoad: 320, realLoad: 340, plannedSecs: 5400, realSecs: 5700, steps: [{ zone: 0, min: 90 }] },
   { date: "2026-12-08", name: "Footing récup", type: "Run", planned: true, done: true, status: "done", plannedLoad: 80, realLoad: 75, plannedSecs: 1800, realSecs: 1680 },
   { date: "2026-12-08", name: "Vélo récup", type: "Ride", planned: false, done: true, status: "extra", plannedLoad: null, realLoad: 60, plannedSecs: null, realSecs: 2700 },
   { date: "2026-12-09", name: "Renfo", type: "WeightTraining", planned: true, done: true, status: "done", plannedLoad: 90, realLoad: 85, plannedSecs: 2700, realSecs: 2400 },
-  { date: "2026-12-09", name: "Séance seuil", type: "Run", planned: true, done: false, status: "missed", plannedLoad: 260, realLoad: null, plannedSecs: 3900, realSecs: null },
-  { date: "2026-12-10", name: "Fractionné côtes", type: "TrailRun", planned: true, done: false, status: "today", plannedLoad: 300, realLoad: null, plannedSecs: 4200, realSecs: null },
+  { date: "2026-12-09", name: "Séance seuil", type: "Run", planned: true, done: false, status: "missed", plannedLoad: 260, realLoad: null, plannedSecs: 3900, realSecs: null, steps: [{ zone: 0, min: 20 }, { zone: 2, min: 10 }, { zone: 0, min: 3 }, { zone: 2, min: 10 }, { zone: 0, min: 3 }, { zone: 2, min: 10 }, { zone: 0, min: 10 }] },
+  { date: "2026-12-10", name: "Fractionné côtes", type: "TrailRun", planned: true, done: false, status: "today", plannedLoad: 300, realLoad: null, plannedSecs: 4200, realSecs: null, steps: [{ zone: 0, min: 20 }, { zone: 3, min: 3 }, { zone: 0, min: 2 }, { zone: 3, min: 3 }, { zone: 0, min: 2 }, { zone: 3, min: 3 }, { zone: 0, min: 2 }, { zone: 3, min: 3 }, { zone: 0, min: 2 }, { zone: 3, min: 3 }, { zone: 0, min: 2 }, { zone: 3, min: 3 }, { zone: 0, min: 2 }, { zone: 1, min: 10 }, { zone: 0, min: 10 }] },
   { date: "2026-12-11", name: "Natation technique", type: "Swim", planned: true, done: false, status: "upcoming", plannedLoad: 120, realLoad: null, plannedSecs: 2700, realSecs: null },
-  { date: "2026-12-13", name: "Course — 10 km", type: "Run", isRace: true, planned: true, done: false, status: "upcoming", plannedLoad: 400, realLoad: null, plannedSecs: 2700, realSecs: null },
+  { date: "2026-12-13", name: "Course — 10 km", type: "Run", isRace: true, planned: true, done: false, status: "upcoming", plannedLoad: 400, realLoad: null, plannedSecs: 2700, realSecs: null, steps: [{ zone: 0, min: 12 }, { zone: 3, min: 3 }, { zone: 3, min: 40 }] },
 ];
+
+const ZONE_COLORS = ["#3B82F6", "#94A3B8", "#F59E0B", "#EF4444"]; // EF, zone grise, sub-seuil, VO2
+const hasSteps = (s) => Array.isArray(s.steps) && s.steps.some((st) => st.min > 0);
+/** Déroulé de la séance, comme le profil du calendrier (largeur = durée, hauteur / couleur = zone). */
+function profile(s, w, h) {
+  if (!hasSteps(s)) return `<div style="width:${w}px;height:${h}px;flex:none"></div>`;
+  const pad = h >= 24 ? 4 : 2;
+  return `<div class="profile" style="width:${w}px;height:${h}px;padding:${pad}px;border-radius:${h >= 24 ? 8 : 5}px">${s.steps
+    .map((st) => `<span style="flex:${st.min};height:${40 + st.zone * 20}%;background:${ZONE_COLORS[st.zone]}"></span>`).join("")}</div>`;
+}
 
 const STATUS = {
   done: { color: "var(--green)", solid: true }, extra: { color: "var(--blue)", solid: true },
@@ -200,17 +212,28 @@ function header(m) {
 // ----- Tailles -----
 function small(m) {
   const today = m.days.find((d) => d.isToday);
-  const list = today ? today.sessions.slice(0, 2) : [];
-  const items = list.map((s) => `<div class="row" style="margin-top:5px">${tile(s, 24)}
-      <div class="col ellipsis" style="margin-left:7px">
-        <div class="ellipsis" style="font-size:12px;font-weight:600">${s.name}</div>
-        <div style="font-size:10px;font-weight:500;color:var(--text2)">${[fmtDuration(s.done ? s.realSecs : s.plannedSecs), s.done ? s.realLoad : s.plannedLoad].filter(Boolean).join(" · ")}</div>
-      </div></div>`).join("");
-  return `<div class="row">${ring(m, 42, 5, 11)}
-      <div class="col" style="margin-left:8px"><div class="cap">SEM. ${isoWeek(WEEK_START)}</div>
-      <div class="rounded" style="font-size:20px;font-weight:700">${m.doneCount}/${m.plannedCount}</div></div></div>
+  let list = today ? today.sessions.slice(0, 2) : [];
+  let label = "AUJOURD'HUI";
+  if (!list.length) {
+    const next = m.sessions.find((s) => s.date > TODAY && !s.done);
+    if (next) { list = [next]; label = `ENSUITE · ${DAY_SHORT[dayIndex(next.date)]} ${parse(next.date).getDate()}`; }
+  }
+  const compact = list.length > 1;
+  const items = list.map((s, i) => {
+    const secs = s.done ? s.realSecs : s.plannedSecs, load = s.done ? s.realLoad : s.plannedLoad;
+    const head = compact
+      ? `<div class="row" style="gap:6px">${tile(s, 18)}<div class="ellipsis grow" style="font-size:11px;font-weight:600">${s.name}</div><div class="rounded" style="font-size:10px;color:var(--text2)">${fmtDuration(secs)}</div></div>`
+      : `<div class="row" style="gap:6px">${tile(s, 22)}<div class="col ellipsis"><div class="ellipsis" style="font-size:12px;font-weight:600">${s.name}</div>
+         <div style="font-size:10px;font-weight:500;color:var(--text2)">${[fmtDuration(secs), load].filter(Boolean).join(" · ")}</div></div></div>`;
+    return `<div style="margin-top:${i ? 6 : 0}px">${head}${hasSteps(s) ? `<div style="margin-top:${compact ? 3 : 5}px">${profile(s, 130, compact ? 16 : 34)}</div>` : ""}</div>`;
+  }).join("");
+  return `<div class="row" style="gap:7px">${ring(m, 22, 3, 0)}
+      <span class="rounded" style="font-size:15px;font-weight:700">${m.doneCount}/${m.plannedCount}</span>
+      <span class="rounded" style="font-size:11px;font-weight:600;color:${paceColor(m)}">${Math.round(m.progress * 100)}%</span>
+      <div class="grow"></div><span class="cap">S${isoWeek(WEEK_START)}</span></div>
     <div class="grow"></div>
-    ${list.length ? `<div class="cap" style="font-size:9px;color:var(--text3)">AUJOURD'HUI</div>${items}` : `<div class="rounded" style="font-size:14px;font-weight:600">🌙 Repos</div>`}`;
+    ${list.length ? `<div class="cap" style="font-size:9px;color:var(--text3);margin-bottom:4px">${label}</div>${items}` : `<div class="rounded" style="font-size:14px;font-weight:600">🌙 Repos</div>`}
+    <div class="grow"></div>`;
 }
 function medium(m) {
   const cols = m.days.map((d) => {
@@ -225,7 +248,8 @@ function large(m) {
   const rows = m.days.map((d) => {
     const lines = d.sessions.slice(0, max).map((s) => `<div class="row" style="gap:7px">${tile(s, 18)}
         <div class="ellipsis grow" style="font-size:12px;font-weight:600;color:${s.status === "missed" ? "var(--text2)" : "var(--text)"}">${s.name}</div>
-        <div class="rounded" style="font-size:11px;font-weight:500;color:var(--text2)">${fmtDuration(s.done ? s.realSecs : s.plannedSecs)}</div></div>`).join(`<div style="height:2px"></div>`);
+        ${profile(s, 78, 18)}
+        <div class="rounded" style="width:32px;flex:none;text-align:right;font-size:11px;font-weight:500;color:var(--text2)">${fmtDuration(s.done ? s.realSecs : s.plannedSecs)}</div></div>`).join(`<div style="height:2px"></div>`);
     const more = d.sessions.length - max;
     return `<div class="lrow${d.isToday ? " today" : ""}">
       <div class="date col"><div class="l">${DAY_SHORT[d.idx]}</div><div class="n rounded">${parse(d.date).getDate()}</div></div>
