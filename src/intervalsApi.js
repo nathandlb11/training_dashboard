@@ -4,10 +4,11 @@ const axios = require('axios');
 
 const INTERVALS_API_BASE = 'https://intervals.icu/api/v1';
 
-/** Petit cache mémoire (ttl en ms) — équivalent de @st.cache_data(ttl=300). */
+const sharedCache = require('./sharedCache');
+
+/** Petit cache mémoire, durée de vie par entrée (ms). Premier niveau, propre à l'instance. */
 class TtlCache {
-  constructor(ttlMs) {
-    this.ttlMs = ttlMs;
+  constructor() {
     this.map = new Map();
   }
 
@@ -19,15 +20,15 @@ class TtlCache {
     const k = this.key(parts);
     const hit = this.map.get(k);
     if (!hit) return undefined;
-    if (Date.now() - hit.at > this.ttlMs) {
+    if (Date.now() > hit.expires) {
       this.map.delete(k);
       return undefined;
     }
     return hit.value;
   }
 
-  set(parts, value) {
-    this.map.set(this.key(parts), { value, at: Date.now() });
+  set(parts, value, ttlMs) {
+    this.map.set(this.key(parts), { value, expires: Date.now() + ttlMs });
   }
 
   /** Vide tout le cache — appelé après une écriture pour éviter de resservir des données obsolètes. */
@@ -36,7 +37,63 @@ class TtlCache {
   }
 }
 
-const cache = new TtlCache(5 * 60 * 1000); // 5 minutes, comme le dashboard Streamlit
+const cache = new TtlCache();
+
+// Durées de vie (secondes) par type de donnée, dans le cache partagé (Redis). Une écriture faite
+// depuis l'appli (séance envoyée / modifiée / supprimée, réglages) invalide tout immédiatement.
+const MIN = 60;
+const HOUR = 60 * MIN;
+const TTL = {
+  athleteSummary: 6 * HOUR,
+  activities: 10 * MIN,
+  events: 10 * MIN,
+  wellness: 1 * HOUR,
+  profile: 6 * HOUR,
+  curve: 6 * HOUR,
+  workouts: 1 * HOUR,
+  folders: 1 * HOUR,
+  activity: 1 * HOUR,
+  activityIntervals: 1 * HOUR,
+};
+// Avec Redis, le cache mémoire reste court : une écriture faite sur une autre instance n'invalide
+// que Redis, et la mémoire locale ne doit pas resservir longtemps une donnée périmée.
+const L1_MAX_MS_WITH_SHARED = 2 * MIN * 1000;
+
+const inFlightReads = new Map();
+
+/**
+ * Lecture mise en cache à deux niveaux : mémoire de l'instance, puis Redis partagé, puis l'API.
+ * `parts` identifie la donnée (la clé API y figure toujours en premier élément après le type).
+ */
+function cachedRead(apiKey, parts, ttlSec, loader) {
+  const hit = cache.get(parts);
+  if (hit !== undefined) return Promise.resolve(hit);
+  const k = JSON.stringify(parts);
+  const pending = inFlightReads.get(k);
+  if (pending) return pending;
+
+  const l1Ms = sharedCache.enabled() ? Math.min(ttlSec * 1000, L1_MAX_MS_WITH_SHARED) : ttlSec * 1000;
+  const sharedParts = parts.filter((p) => p !== apiKey); // la clé API n'est jamais envoyée à Redis
+  const p = (async () => {
+    const shared = await sharedCache.getVersioned(apiKey, sharedParts);
+    if (shared.hit) {
+      cache.set(parts, shared.value, l1Ms);
+      return shared.value;
+    }
+    const value = await loader();
+    cache.set(parts, value, l1Ms);
+    sharedCache.setVersioned(apiKey, sharedParts, shared.version, value, ttlSec).catch(() => {});
+    return value;
+  })().finally(() => inFlightReads.delete(k));
+  inFlightReads.set(k, p);
+  return p;
+}
+
+/** Après une écriture : vide le cache local et invalide le cache partagé du compte. */
+async function invalidateAll(apiKey) {
+  cache.clear();
+  await sharedCache.bumpVersion(apiKey);
+}
 
 const MAX_RATE_LIMIT_RETRIES = 4;
 
@@ -101,40 +158,24 @@ async function rawIntervalsApiRequest(method, path, apiKey, { params, data, time
 }
 
 /** Récupère la liste des athlètes accessibles (soi-même + athlètes coachés). */
-async function fetchAthleteSummary(apiKey) {
-  const cacheKey = ['athlete-summary', apiKey];
-  const cached = cache.get(cacheKey);
-  if (cached !== undefined) return cached;
-
-  const result = await intervalsApiRequest('GET', '/athlete/0/athlete-summary.json', apiKey);
-  cache.set(cacheKey, result);
-  return result;
+function fetchAthleteSummary(apiKey) {
+  return cachedRead(apiKey, ['athlete-summary', apiKey], TTL.athleteSummary, () =>
+    intervalsApiRequest('GET', '/athlete/0/athlete-summary.json', apiKey)
+  );
 }
 
 /** Récupère les activités réalisées sur une période. */
-async function fetchIntervalsEvents(apiKey, oldest, newest, athleteId = '0') {
-  const cacheKey = ['activities', apiKey, oldest, newest, athleteId];
-  const cached = cache.get(cacheKey);
-  if (cached !== undefined) return cached;
-
-  const result = await intervalsApiRequest('GET', `/athlete/${athleteId}/activities`, apiKey, {
-    params: { oldest, newest },
-  });
-  cache.set(cacheKey, result);
-  return result;
+function fetchIntervalsEvents(apiKey, oldest, newest, athleteId = '0') {
+  return cachedRead(apiKey, ['activities', apiKey, oldest, newest, athleteId], TTL.activities, () =>
+    intervalsApiRequest('GET', `/athlete/${athleteId}/activities`, apiKey, { params: { oldest, newest } })
+  );
 }
 
 /** Récupère les événements du calendrier (planifié + réalisé) sur une période. */
-async function fetchCalendarEvents(apiKey, oldest, newest, athleteId = '0') {
-  const cacheKey = ['events', apiKey, oldest, newest, athleteId];
-  const cached = cache.get(cacheKey);
-  if (cached !== undefined) return cached;
-
-  const result = await intervalsApiRequest('GET', `/athlete/${athleteId}/events`, apiKey, {
-    params: { oldest, newest },
-  });
-  cache.set(cacheKey, result);
-  return result;
+function fetchCalendarEvents(apiKey, oldest, newest, athleteId = '0') {
+  return cachedRead(apiKey, ['events', apiKey, oldest, newest, athleteId], TTL.events, () =>
+    intervalsApiRequest('GET', `/athlete/${athleteId}/events`, apiKey, { params: { oldest, newest } })
+  );
 }
 
 /** Upsert d'un lot de séances planifiées dans Intervals.icu. */
@@ -144,7 +185,7 @@ async function createOrUpdateCalendarEvents(apiKey, events, athleteId = '0') {
     params: { upsert: 'true' },
     data: events,
   });
-  cache.clear();
+  await invalidateAll(apiKey);
   return result;
 }
 
@@ -153,14 +194,14 @@ async function updateCalendarEvent(apiKey, athleteId, eventId, patch) {
   const result = await intervalsApiRequest('PUT', `/athlete/${athleteId}/events/${eventId}`, apiKey, {
     data: patch,
   });
-  cache.clear();
+  await invalidateAll(apiKey);
   return result;
 }
 
 /** Supprime un événement du calendrier existant (par id Intervals.icu). */
 async function deleteCalendarEvent(apiKey, athleteId, eventId) {
   const result = await intervalsApiRequest('DELETE', `/athlete/${athleteId}/events/${eventId}`, apiKey);
-  cache.clear();
+  await invalidateAll(apiKey);
   return result;
 }
 
@@ -170,7 +211,7 @@ async function updateSportSettings(apiKey, athleteId, settingsId, patch) {
   const result = await intervalsApiRequest('PUT', `/athlete/${athleteId}/sport-settings/${encodeURIComponent(settingsId)}`, apiKey, {
     data: patch,
   });
-  cache.clear();
+  await invalidateAll(apiKey);
   return result;
 }
 
@@ -179,62 +220,42 @@ async function updateSportSettings(apiKey, athleteId, settingsId, patch) {
  * kind : 'pace' (temps par distance ; `gap` = allure ajustée à la pente), 'hr' (FC moyenne max par
  * durée) ou 'power' (puissance max par durée). Renvoie la réponse brute { list: [courbe], activities }.
  */
-async function fetchAthleteCurve(apiKey, athleteId, kind, { type, curves = '90d', gap = false } = {}) {
-  const cacheKey = ['curve', apiKey, athleteId, kind, type, curves, gap];
-  const cached = cache.get(cacheKey);
-  if (cached !== undefined) return cached;
-
+function fetchAthleteCurve(apiKey, athleteId, kind, { type, curves = '90d', gap = false } = {}) {
   const params = { type, curves };
   if (kind === 'pace' && gap) params.gap = true;
-  const result = await intervalsApiRequest('GET', `/athlete/${athleteId}/${kind}-curves.json`, apiKey, { params });
-  cache.set(cacheKey, result);
-  return result;
+  return cachedRead(apiKey, ['curve', apiKey, athleteId, kind, type, curves, gap], TTL.curve, () =>
+    intervalsApiRequest('GET', `/athlete/${athleteId}/${kind}-curves.json`, apiKey, { params })
+  );
 }
 
 /** Récupère la bibliothèque de séances enregistrée dans Intervals.icu. */
-async function fetchWorkoutLibrary(apiKey, athleteId = '0') {
-  const cacheKey = ['workouts', apiKey, athleteId];
-  const cached = cache.get(cacheKey);
-  if (cached !== undefined) return cached;
-
-  const result = await intervalsApiRequest('GET', `/athlete/${athleteId}/workouts`, apiKey);
-  const workouts = Array.isArray(result) ? result : [];
-  cache.set(cacheKey, workouts);
-  return workouts;
+function fetchWorkoutLibrary(apiKey, athleteId = '0') {
+  return cachedRead(apiKey, ['workouts', apiKey, athleteId], TTL.workouts, async () => {
+    const result = await intervalsApiRequest('GET', `/athlete/${athleteId}/workouts`, apiKey);
+    return Array.isArray(result) ? result : [];
+  });
 }
 
 /** Récupère l'arborescence des dossiers de la bibliothèque de séances Intervals.icu. */
-async function fetchWorkoutFolders(apiKey, athleteId = '0') {
-  const cacheKey = ['workout-folders', apiKey, athleteId];
-  const cached = cache.get(cacheKey);
-  if (cached !== undefined) return cached;
-
-  const result = await intervalsApiRequest('GET', `/athlete/${athleteId}/folders`, apiKey);
-  const folders = Array.isArray(result) ? result : [];
-  cache.set(cacheKey, folders);
-  return folders;
+function fetchWorkoutFolders(apiKey, athleteId = '0') {
+  return cachedRead(apiKey, ['workout-folders', apiKey, athleteId], TTL.folders, async () => {
+    const result = await intervalsApiRequest('GET', `/athlete/${athleteId}/folders`, apiKey);
+    return Array.isArray(result) ? result : [];
+  });
 }
 
 /** Récupère le détail par intervalle (splits/laps calculés par Intervals.icu) d'une activité réelle. */
-async function fetchActivityIntervals(apiKey, activityId) {
-  const cacheKey = ['activity-intervals', apiKey, activityId];
-  const cached = cache.get(cacheKey);
-  if (cached !== undefined) return cached;
-
-  const result = await intervalsApiRequest('GET', `/activity/${activityId}/intervals`, apiKey);
-  cache.set(cacheKey, result);
-  return result;
+function fetchActivityIntervals(apiKey, activityId) {
+  return cachedRead(apiKey, ['activity-intervals', apiKey, activityId], TTL.activityIntervals, () =>
+    intervalsApiRequest('GET', `/activity/${activityId}/intervals`, apiKey)
+  );
 }
 
 /** Activité complète (zones, seuils figés, types de flux disponibles…). */
-async function fetchActivity(apiKey, activityId) {
-  const cacheKey = ['activity', apiKey, activityId];
-  const cached = cache.get(cacheKey);
-  if (cached !== undefined) return cached;
-
-  const result = await intervalsApiRequest('GET', `/activity/${activityId}`, apiKey);
-  cache.set(cacheKey, result);
-  return result;
+function fetchActivity(apiKey, activityId) {
+  return cachedRead(apiKey, ['activity', apiKey, activityId], TTL.activity, () =>
+    intervalsApiRequest('GET', `/activity/${activityId}`, apiKey)
+  );
 }
 
 /** Flux seconde par seconde d'une activité (ex: time, velocity_smooth, ga_velocity), indexés par type.
@@ -251,28 +272,18 @@ async function fetchActivityStreams(apiKey, activityId, types) {
 }
 
 /** Récupère le profil de l'athlète (contient notamment `icu_weight`, en kg). */
-async function fetchAthleteProfile(apiKey, athleteId = '0') {
-  const cacheKey = ['athlete-profile', apiKey, athleteId];
-  const cached = cache.get(cacheKey);
-  if (cached !== undefined) return cached;
-
-  const result = await intervalsApiRequest('GET', `/athlete/${athleteId}`, apiKey);
-  cache.set(cacheKey, result);
-  return result;
+function fetchAthleteProfile(apiKey, athleteId = '0') {
+  return cachedRead(apiKey, ['athlete-profile', apiKey, athleteId], TTL.profile, () =>
+    intervalsApiRequest('GET', `/athlete/${athleteId}`, apiKey)
+  );
 }
 
 /** Récupère les données de bien-être quotidiennes (HRV, FC repos, sommeil, poids...) sur une période. */
-async function fetchWellness(apiKey, oldest, newest, athleteId = '0') {
-  const cacheKey = ['wellness', apiKey, oldest, newest, athleteId];
-  const cached = cache.get(cacheKey);
-  if (cached !== undefined) return cached;
-
-  const result = await intervalsApiRequest('GET', `/athlete/${athleteId}/wellness.json`, apiKey, {
-    params: { oldest, newest },
+function fetchWellness(apiKey, oldest, newest, athleteId = '0') {
+  return cachedRead(apiKey, ['wellness', apiKey, oldest, newest, athleteId], TTL.wellness, async () => {
+    const result = await intervalsApiRequest('GET', `/athlete/${athleteId}/wellness.json`, apiKey, { params: { oldest, newest } });
+    return Array.isArray(result) ? result : [];
   });
-  const wellness = Array.isArray(result) ? result : [];
-  cache.set(cacheKey, wellness);
-  return wellness;
 }
 
 module.exports = {

@@ -1,7 +1,7 @@
 'use strict';
 
 const express = require('express');
-const { buildDashboardData } = require('../src/dashboardData');
+const { buildDashboardData, buildWeekWidgetData } = require('../src/dashboardData');
 const { getAthleteOptions } = require('../src/athletes');
 const { addDaysIso, todayIso } = require('../src/dateUtils');
 const { fetchIntervalsEvents } = require('../src/intervalsApi');
@@ -85,6 +85,19 @@ router.get('/api/dashboard-data', requireWidgetToken, async (req, res) => {
     const params = parseQuery(req);
     const data = await buildDashboardData({ apiKey, ...params });
     res.json(data);
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+// Widget iOS "Semaine" (Scriptable) : séances de la semaine en cours uniquement — 2 lectures légères
+// (calendrier + activités sur 7 jours), mises en cache, au lieu de tout le dashboard.
+router.get('/api/widget-data', requireWidgetToken, async (req, res) => {
+  const apiKey = getApiKey(req);
+  if (!apiKey) return res.status(400).json({ error: 'Clé API Intervals.icu manquante.' });
+
+  try {
+    res.json(await buildWeekWidgetData({ apiKey, athleteId: req.query.athleteId || '0' }));
   } catch (e) {
     res.status(500).json({ error: e.message });
   }

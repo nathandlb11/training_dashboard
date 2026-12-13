@@ -1,1355 +1,584 @@
-// Widget iPhone Semaine — Scriptable
+// Widget iPhone « Semaine » — app Scriptable (scriptable.app)
 //
-// Affiche :
-// - Lundi -> Dimanche
-// - Séances planifiées / réalisées fusionnées
-// - Charge réalisée / charge planifiée
-// - Double barre : réalisé vs planifié à date
-// - Colonnes légèrement plus larges
+// Séances de la semaine en cours (planifiées + réalisées), avancement de la charge et des séances.
+// Tailles : petite (aujourd'hui), moyenne (frise lundi → dimanche), grande (détail par jour).
+// Mode clair / sombre automatique. Un appui ouvre la page Planification du dashboard.
 //
-// BARRES :
-// - Vert  = charge réellement réalisée sur la semaine
-// - Orange = charge planifiée cumulée jusqu'à aujourd'hui
+// Installation :
+//  1. Renseigne BASE_URL, ATHLETE_ID, TOKEN ci-dessous (TOKEN = WIDGET_TOKEN du serveur, ou vide).
+//  2. Colle ce script dans un nouveau script Scriptable, nomme-le « Semaine ».
+//  3. Écran d'accueil → appui long → « + » → Scriptable → choisis la taille
+//     → Modifier le widget → Script = « Semaine ».
 //
+// Statut des séances (couleur des pastilles) :
+//   vert = réalisée · bleu = hors plan · rouge = manquée · orange = aujourd'hui · gris = à venir
+
 // =========================================================
 // CONFIGURATION
 // =========================================================
-const BASE_URL =
- "https://training-dashboard-intervals-icu-ten.vercel.app/";
-const ATHLETE_ID =
- "i661521";
-const TOKEN =
- "azhTgjfP0gT";
+const BASE_URL = "https://training-dashboard-intervals-icu-ten.vercel.app/";
+const ATHLETE_ID = "i661521";
+const TOKEN = "azhTgjfP0gT";
+const REFRESH_MINUTES = 30; // fréquence de rafraîchissement demandée à iOS
+const PREVIEW_SIZE = "medium"; // aperçu dans l'app : small | medium | large
+
+// =========================================================
+// THÈME
+// =========================================================
+const C = {
+  bg: Color.dynamic(new Color("#FFFFFF"), new Color("#12161F")),
+  surface: Color.dynamic(new Color("#F1F4F9"), new Color("#1C2230")),
+  text: Color.dynamic(new Color("#0F172A"), new Color("#F5F7FB")),
+  text2: Color.dynamic(new Color("#64748B"), new Color("#94A3B8")),
+  text3: Color.dynamic(new Color("#A9B4C4"), new Color("#4B5568")),
+  green: new Color("#30C85E"),
+  blue: new Color("#0A84FF"),
+  red: new Color("#FF453A"),
+  orange: new Color("#FF9F0A"),
+  gray: new Color("#8E99AB"),
+  track: new Color("#8E99AB", 0.22),
+};
+
+const STATUS = {
+  done: { color: C.green, solid: true },
+  extra: { color: C.blue, solid: true },
+  missed: { color: C.red, solid: false },
+  today: { color: C.orange, solid: false },
+  upcoming: { color: C.gray, solid: false },
+};
+
+const DAY_SHORT = ["LUN", "MAR", "MER", "JEU", "VEN", "SAM", "DIM"];
+const DAY_LETTER = ["L", "M", "M", "J", "V", "S", "D"];
+const MONTHS = ["janv.", "févr.", "mars", "avr.", "mai", "juin", "juil.", "août", "sept.", "oct.", "nov.", "déc."];
+
 // =========================================================
 // API
 // =========================================================
-async function fetchDashboardData() {
- const base =
-   BASE_URL.replace(/\/+$/, '');
- const url =
-   `${base}/api/dashboard-data` +
-   `?athleteId=${encodeURIComponent(ATHLETE_ID)}` +
-   `&forecastWeeks=1` +
-   `${TOKEN
-     ? `&token=${encodeURIComponent(TOKEN)}`
-     : ''}`;
- const req =
-   new Request(url);
- const data =
-   await req.loadJSON();
- if (data.error) {
-   throw new Error(data.error);
- }
- return data;
+async function fetchWeek() {
+  const base = BASE_URL.replace(/\/+$/, "");
+  const qs = `athleteId=${encodeURIComponent(ATHLETE_ID)}${TOKEN ? `&token=${encodeURIComponent(TOKEN)}` : ""}`;
+  const req = new Request(`${base}/api/widget-data?${qs}`);
+  req.timeoutInterval = 20;
+  const data = await req.loadJSON();
+  if (data.error) throw new Error(data.error);
+  return data.currentWeekSessions;
 }
+
 // =========================================================
 // DATES
 // =========================================================
-const DAY_ABBR = [
- "Lun",
- "Mar",
- "Mer",
- "Jeu",
- "Ven",
- "Sam",
- "Dim"
-];
-function localISODate(
- date = new Date()
-) {
- const y =
-   date.getFullYear();
- const m =
-   String(
-     date.getMonth() + 1
-   ).padStart(2, '0');
- const d =
-   String(
-     date.getDate()
-   ).padStart(2, '0');
- return `${y}-${m}-${d}`;
+function parseIso(iso) {
+  const [y, m, d] = iso.split("-").map(Number);
+  return new Date(y, m - 1, d);
 }
-function getMondayISO(
- date = new Date()
-) {
- const d =
-   new Date(
-     date.getFullYear(),
-     date.getMonth(),
-     date.getDate()
-   );
- const day =
-   d.getDay();
- const diff =
-   day === 0
-     ? -6
-     : 1 - day;
- d.setDate(
-   d.getDate() + diff
- );
- return localISODate(d);
+
+function toIso(date) {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, "0");
+  const d = String(date.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
 }
-function addDaysISO(
- iso,
- days
-) {
- const [
-   y,
-   m,
-   d
- ] =
-   iso
-     .split('-')
-     .map(Number);
- const date =
-   new Date(
-     y,
-     m - 1,
-     d
-   );
- date.setDate(
-   date.getDate() + days
- );
- return localISODate(date);
+
+function addDays(iso, n) {
+  const d = parseIso(iso);
+  d.setDate(d.getDate() + n);
+  return toIso(d);
 }
-function dayAbbrFr(iso) {
- const [
-   y,
-   m,
-   d
- ] =
-   iso
-     .split('-')
-     .map(Number);
- const date =
-   new Date(
-     y,
-     m - 1,
-     d
-   );
- const jsDay =
-   date.getDay();
- const idx =
-   jsDay === 0
-     ? 6
-     : jsDay - 1;
- return DAY_ABBR[idx];
+
+function mondayOf(date) {
+  const d = new Date(date.getFullYear(), date.getMonth(), date.getDate());
+  d.setDate(d.getDate() + (d.getDay() === 0 ? -6 : 1 - d.getDay()));
+  return toIso(d);
 }
-function formatDayFr(iso) {
- const [
-   ,
-   m,
-   d
- ] =
-   iso.split('-');
- return `${d}/${m}`;
+
+const dayIndex = (iso) => (parseIso(iso).getDay() + 6) % 7; // lundi = 0
+
+/** Numéro de semaine ISO 8601. */
+function isoWeek(iso) {
+  const d = parseIso(iso);
+  d.setDate(d.getDate() + 3 - ((d.getDay() + 6) % 7)); // jeudi de la semaine
+  const week1 = new Date(d.getFullYear(), 0, 4);
+  return 1 + Math.round(((d - week1) / 86400000 - 3 + ((week1.getDay() + 6) % 7)) / 7);
 }
+
+function weekRange(startIso) {
+  const a = parseIso(startIso);
+  const b = parseIso(addDays(startIso, 6));
+  return a.getMonth() === b.getMonth()
+    ? `${a.getDate()} – ${b.getDate()} ${MONTHS[b.getMonth()]}`
+    : `${a.getDate()} ${MONTHS[a.getMonth()]} – ${b.getDate()} ${MONTHS[b.getMonth()]}`;
+}
+
 // =========================================================
-// SPORTS
+// FORMATS
 // =========================================================
-const SPORT_TYPE_MAP = {
- WeightTraining:
-   'Strength',
- TrailRun:
-   'Run',
- VirtualRide:
-   'Ride',
- GravelRide:
-   'Ride',
- MountainBikeRide:
-   'Ride',
- OpenWaterSwim:
-   'Swim'
+function fmtDuration(secs) {
+  const s = Number(secs) || 0;
+  if (s <= 0) return "";
+  const totalMin = Math.round(s / 60);
+  if (totalMin < 60) return `${totalMin}'`;
+  const h = Math.floor(totalMin / 60);
+  const m = totalMin % 60;
+  return m ? `${h}h${String(m).padStart(2, "0")}` : `${h}h`;
+}
+
+const fmtNum = (n) => String(Math.round(n)).replace(/\B(?=(\d{3})+(?!\d))/g, " ");
+
+// =========================================================
+// SPORTS (symboles SF, avec repli pour les iOS plus anciens)
+// =========================================================
+const SPORT_FAMILY = {
+  Run: "run", TrailRun: "run", VirtualRun: "run",
+  Ride: "ride", VirtualRide: "ride", GravelRide: "ride", MountainBikeRide: "ride", EBikeRide: "ride",
+  Swim: "swim", OpenWaterSwim: "swim",
+  WeightTraining: "strength", Workout: "strength", Crossfit: "strength",
+  Hike: "hike", Walk: "walk", Yoga: "yoga", Rowing: "row",
+  NordicSki: "ski", BackcountrySki: "ski", AlpineSki: "ski",
 };
-const SPORT_ICONS = {
- Run:
-   "\uD83C\uDFC3",
- Ride:
-   "\uD83D\uDEB4",
- Swim:
-   "\uD83C\uDFCA",
- Strength:
-   "\uD83D\uDCAA",
- Hike:
-   "\uD83E\uDD7E",
- Walk:
-   "\uD83D\uDEB6"
+
+const SPORT_SYMBOLS = {
+  run: ["figure.run", "hare.fill"],
+  ride: ["figure.outdoor.cycle", "bicycle"],
+  swim: ["figure.pool.swim", "drop.fill"],
+  strength: ["dumbbell.fill", "bolt.fill"],
+  hike: ["figure.hiking", "mountain.2.fill"],
+  walk: ["figure.walk"],
+  yoga: ["figure.yoga", "leaf.fill"],
+  row: ["figure.rower", "water.waves"],
+  ski: ["figure.skiing.crosscountry", "snowflake"],
+  race: ["flag.checkered", "flag.fill"],
+  other: ["figure.mixed.cardio", "heart.fill"],
 };
-function sportIcon(type) {
- const t =
-   SPORT_TYPE_MAP[type] ||
-   type;
- return (
-   SPORT_ICONS[t] ||
-   "\uD83C\uDFBD"
- );
+
+const sportFamily = (type) => SPORT_FAMILY[type] || "other";
+
+function symbol(names, size) {
+  for (const name of names) {
+    const s = SFSymbol.named(name);
+    if (!s) continue;
+    s.applyFont(Font.systemFont(size));
+    s.applySemiboldWeight();
+    return s.image;
+  }
+  return null;
 }
+
+const sessionSymbol = (s, size) => symbol(SPORT_SYMBOLS[s.isRace ? "race" : sportFamily(s.type)], size);
+
 // =========================================================
-// DÉTECTION SÉANCE RÉALISÉE
+// DONNÉES : appariement planifié / réalisé
 // =========================================================
-function isCompletedSession(s) {
- if (s.done === true) {
-   return true;
- }
- if (s.completed === true) {
-   return true;
- }
- if (s.isCompleted === true) {
-   return true;
- }
- if (
-   s.status === 'done' ||
-   s.status === 'completed'
- ) {
-   return true;
- }
- return false;
+// Le serveur apparie les séances liées dans Intervals.icu. Ici, une séance planifiée non liée
+// (manquée ou du jour) absorbe une activité « hors plan » du même jour : même nom, sinon même
+// sport, sinon seule activité de la journée.
+function pairSessions(sessions) {
+  const extras = sessions.filter((s) => s.status === "extra");
+  const used = new Set();
+  const out = [];
+  for (const s of sessions) {
+    if (s.status === "extra") continue;
+    if (s.planned && !s.done && (s.status === "missed" || s.status === "today")) {
+      const sameDay = extras.filter((c) => c.date === s.date && !used.has(c));
+      const match =
+        sameDay.find((c) => c.name && c.name === s.name) ||
+        sameDay.find((c) => sportFamily(c.type) === sportFamily(s.type)) ||
+        (sameDay.length === 1 ? sameDay[0] : null);
+      if (match) {
+        used.add(match);
+        out.push({ ...s, done: true, status: "done", realLoad: match.realLoad, realSecs: match.realSecs });
+        continue;
+      }
+    }
+    out.push(s);
+  }
+  extras.forEach((c) => !used.has(c) && out.push(c));
+  return out;
 }
-// =========================================================
-// IDENTIFICATION DU SPORT
-// =========================================================
-function normalizedType(s) {
- return (
-   s.type ||
-   s.activityType ||
-   s.sport ||
-   s.plannedType ||
-   ''
- );
+
+function prepare(cw) {
+  const today = toIso(new Date());
+  const weekStart = mondayOf(new Date());
+  const sessions = pairSessions(cw.sessions || []);
+  const planned = sessions.filter((s) => s.planned);
+  const plannedLoad = planned.reduce((a, s) => a + (s.plannedLoad || 0), 0);
+  const realLoad = sessions.reduce((a, s) => a + (s.realLoad || 0), 0);
+  const plannedToDate = planned.filter((s) => s.date <= today).reduce((a, s) => a + (s.plannedLoad || 0), 0);
+
+  const days = Array.from({ length: 7 }, (_, i) => {
+    const date = addDays(weekStart, i);
+    return { date, idx: i, isToday: date === today, sessions: sessions.filter((s) => s.date === date) };
+  });
+
+  return {
+    today,
+    weekStart,
+    days,
+    sessions,
+    plannedCount: planned.length,
+    doneCount: planned.filter((s) => s.done).length,
+    plannedLoad,
+    realLoad,
+    plannedToDate,
+    gap: realLoad - plannedToDate,
+    progress: plannedLoad > 0 ? realLoad / plannedLoad : 0,
+    markerProgress: plannedLoad > 0 ? plannedToDate / plannedLoad : 0,
+    plannedSecs: planned.reduce((a, s) => a + (s.plannedSecs || 0), 0),
+    realSecs: sessions.reduce((a, s) => a + (s.realSecs || 0), 0),
+  };
 }
+
+/** Vert si la charge réalisée suit le plan à date (10 % de marge), orange sinon. */
+const paceColor = (m) => (m.realLoad >= m.plannedToDate * 0.9 ? C.green : C.orange);
+
 // =========================================================
-// FUSION DES SÉANCES
+// DESSIN
 // =========================================================
-function mergeSessions(
- sessions
-) {
- const result =
-   new Map();
- for (
-   const s of sessions
- ) {
-   if (!s.date) {
-     continue;
-   }
-   const name =
-     (
-       s.name ||
-       s.title ||
-       normalizedType(s) ||
-       ''
-     )
-       .toString()
-       .trim()
-       .toLowerCase();
-   const type =
-     normalizedType(s)
-       .toString()
-       .trim()
-       .toLowerCase();
-   const explicitId =
-     s.plannedId ||
-     s.planId ||
-     s.activityId ||
-     s.workoutId ||
-     null;
-   let key;
-   if (explicitId) {
-     key =
-       `id:${explicitId}`;
-   } else {
-     key =
-       `${s.date}|${name}|${type}`;
-   }
-   if (!result.has(key)) {
-     result.set(
-       key,
-       {
-         ...s
-       }
-     );
-     continue;
-   }
-   const existing =
-     result.get(key);
-   const currentDone =
-     isCompletedSession(s);
-   const existingDone =
-     isCompletedSession(
-       existing
-     );
-   if (
-     currentDone &&
-     !existingDone
-   ) {
-     result.set(
-       key,
-       {
-         ...existing,
-         ...s,
-         done: true
-       }
-     );
-   } else if (
-     currentDone &&
-     existingDone
-   ) {
-     result.set(
-       key,
-       {
-         ...existing,
-         ...s,
-         done: true
-       }
-     );
-   }
- }
- return [
-   ...result.values()
- ];
+const SCALE = 3; // dessin en 3x pour un rendu net
+
+/** Anneau de progression (arc arrondi) avec un repère gris pour le « prévu à date ». */
+function ringImage(progress, marker, color, diameter, lineWidth) {
+  const D = diameter * SCALE;
+  const lw = lineWidth * SCALE;
+  const r = (D - lw) / 2;
+  const c = D / 2;
+  const ctx = new DrawContext();
+  ctx.size = new Size(D, D);
+  ctx.opaque = false;
+  ctx.respectScreenScale = false;
+
+  const pointAt = (p) => {
+    const a = -Math.PI / 2 + 2 * Math.PI * p;
+    return new Point(c + r * Math.cos(a), c + r * Math.sin(a));
+  };
+  const dot = (p, d, col) => {
+    const pt = pointAt(p);
+    ctx.setFillColor(col);
+    ctx.fillEllipse(new Rect(pt.x - d / 2, pt.y - d / 2, d, d));
+  };
+
+  ctx.setStrokeColor(C.track);
+  ctx.setLineWidth(lw);
+  ctx.strokeEllipse(new Rect(lw / 2, lw / 2, D - lw, D - lw));
+
+  const p = Math.max(0, Math.min(1, progress));
+  if (p > 0) {
+    const path = new Path();
+    const steps = Math.max(2, Math.ceil(p * 180));
+    path.move(pointAt(0));
+    for (let i = 1; i <= steps; i++) path.addLine(pointAt((p * i) / steps));
+    ctx.addPath(path);
+    ctx.setStrokeColor(color);
+    ctx.setLineWidth(lw);
+    ctx.strokePath();
+    dot(0, lw, color);
+    dot(p, lw, color);
+  }
+
+  const mk = Math.max(0, Math.min(1, marker));
+  if (mk > 0 && mk < 1) dot(mk, lw * 0.55, C.gray);
+
+  return ctx.getImage();
 }
-// =========================================================
-// FUSION PLUS AGRESSIVE PAR JOUR
-// =========================================================
-function mergePlannedAndCompleted(
- sessions
-) {
- const completed =
-   sessions.filter(
-     isCompletedSession
-   );
- const planned =
-   sessions.filter(
-     s =>
-       !isCompletedSession(s)
-   );
- const usedCompleted =
-   new Set();
- const result = [];
- for (
-   const p of planned
- ) {
-   let matchIndex = -1;
-   // 1. Même jour + même nom
-   for (
-     let i = 0;
-     i < completed.length;
-     i++
-   ) {
-     if (
-       usedCompleted.has(i)
-     ) {
-       continue;
-     }
-     const c =
-       completed[i];
-     if (
-       c.date === p.date &&
-       (
-         (
-           c.name &&
-           p.name &&
-           c.name === p.name
-         ) ||
-         (
-           c.title &&
-           p.title &&
-           c.title === p.title
-         )
-       )
-     ) {
-       matchIndex = i;
-       break;
-     }
-   }
-   // 2. Même jour + type similaire
-   if (
-     matchIndex === -1
-   ) {
-     for (
-       let i = 0;
-       i < completed.length;
-       i++
-     ) {
-       if (
-         usedCompleted.has(i)
-       ) {
-         continue;
-       }
-       const c =
-         completed[i];
-       if (
-         c.date === p.date &&
-         normalizedType(c) ===
-         normalizedType(p)
-       ) {
-         matchIndex = i;
-         break;
-       }
-     }
-   }
-   // 3. Même jour + une seule séance réalisée
-   if (
-     matchIndex === -1
-   ) {
-     const candidates =
-       completed
-         .map(
-           (c, i) => ({
-             c,
-             i
-           })
-         )
-         .filter(
-           ({ c, i }) =>
-             c.date === p.date &&
-             !usedCompleted.has(i)
-         );
-     if (
-       candidates.length === 1
-     ) {
-       matchIndex =
-         candidates[0].i;
-     }
-   }
-   if (
-     matchIndex !== -1
-   ) {
-     const c =
-       completed[
-         matchIndex
-       ];
-     usedCompleted.add(
-       matchIndex
-     );
-     result.push({
-       ...p,
-       ...c,
-       done: true,
-       plannedTime:
-         p.plannedTime ??
-         c.plannedTime,
-       plannedLoad:
-         p.plannedLoad ??
-         c.plannedLoad,
-       realTime:
-         c.realTime ??
-         c.duration ??
-         p.realTime,
-       realLoad:
-         c.realLoad ??
-         c.load ??
-         p.realLoad
-     });
-   } else {
-     result.push(p);
-   }
- }
- completed.forEach(
-   (c, i) => {
-     if (
-       !usedCompleted.has(i)
-     ) {
-       result.push(c);
-     }
-   }
- );
- return result;
+
+/** Barre horizontale arrondie : réalisé + repère du prévu à date. */
+function barImage(progress, marker, color, width, height) {
+  const W = width * SCALE;
+  const H = height * SCALE;
+  const ctx = new DrawContext();
+  ctx.size = new Size(W, H);
+  ctx.opaque = false;
+  ctx.respectScreenScale = false;
+  const pill = (wd, col) => {
+    const path = new Path();
+    path.addRoundedRect(new Rect(0, 0, wd, H), H / 2, H / 2);
+    ctx.addPath(path);
+    ctx.setFillColor(col);
+    ctx.fillPath();
+  };
+  pill(W, C.track);
+  const p = Math.max(0, Math.min(1, progress));
+  if (p > 0) pill(Math.max(H, W * p), color);
+  const mk = Math.max(0, Math.min(1, marker));
+  if (mk > 0 && mk < 1) {
+    ctx.setFillColor(C.gray);
+    ctx.fillRect(new Rect(W * mk - SCALE, 0, 2 * SCALE, H));
+  }
+  return ctx.getImage();
 }
+
 // =========================================================
-// STATUT
+// COMPOSANTS
 // =========================================================
-function getSessionStatus(
- session
-) {
- if (
-   isCompletedSession(
-     session
-   )
- ) {
-   return 'done';
- }
- if (
-   session.status
- ) {
-   return session.status;
- }
- return 'planned';
+function addText(stack, str, font, color, opts = {}) {
+  const t = stack.addText(str);
+  t.font = font;
+  t.textColor = color;
+  t.lineLimit = opts.lines ?? 1;
+  if (opts.scale) t.minimumScaleFactor = opts.scale;
+  return t;
 }
-function statusStyle(
- status
-) {
- switch (status) {
-   case 'done':
-     return {
-       icon: "✓",
-       color:
-         new Color(
-           "#35c46f"
-         )
-     };
-   case 'extra':
-     return {
-       icon: "+",
-       color:
-         new Color(
-           "#4a90d9"
-         )
-     };
-   case 'missed':
-     return {
-       icon: "✕",
-       color:
-         new Color(
-           "#ef5757"
-         )
-     };
-   case 'today':
-     return {
-       icon: "●",
-       color:
-         new Color(
-           "#f5a623"
-         )
-     };
-   default:
-     return {
-       icon: "○",
-       color:
-         new Color(
-           "#5a6480"
-         )
-     };
- }
+
+/** Contenu centré horizontalement dans `parent`. */
+function centered(parent) {
+  const row = parent.addStack();
+  row.addSpacer();
+  const inner = row.addStack();
+  row.addSpacer();
+  return inner;
 }
-function statusColorHex(
- status
-) {
- switch (status) {
-   case 'done':
-   case 'extra':
-     return "#35c46f";
-   case 'missed':
-     return "#ef5757";
-   case 'today':
-     return "#f5a623";
-   default:
-     return "#5a6480";
- }
+
+/** Anneau avec le pourcentage au centre (texte en couleur dynamique clair / sombre). */
+function addRing(parent, m, diameter, lineWidth, fontSize) {
+  const ring = parent.addStack();
+  ring.size = new Size(diameter, diameter);
+  ring.backgroundImage = ringImage(m.progress, m.markerProgress, paceColor(m), diameter, lineWidth);
+  ring.centerAlignContent();
+  addText(ring, `${Math.round(m.progress * 100)}%`, Font.boldRoundedSystemFont(fontSize), C.text, { scale: 0.6 });
+  return ring;
 }
-// =========================================================
-// DURÉE
-// =========================================================
-function shortDuration(t) {
- if (!t) {
-   return '';
- }
- return t
-   .replace(' ', '')
-   .replace('min', "'");
+
+/** Tuile du sport, colorée selon le statut : pleine si réalisée, teintée sinon. */
+function addSportTile(parent, s, size) {
+  const st = STATUS[s.status] || STATUS.upcoming;
+  const tile = parent.addStack();
+  tile.size = new Size(size, size);
+  tile.cornerRadius = size * 0.3;
+  tile.backgroundColor = st.solid ? st.color : new Color(st.color.hex, 0.18);
+  tile.centerAlignContent();
+  const img = sessionSymbol(s, size * 0.55);
+  if (img) {
+    const wi = tile.addImage(img);
+    wi.imageSize = new Size(size * 0.62, size * 0.62);
+    wi.tintColor = st.solid ? Color.white() : st.color;
+  }
+  return tile;
 }
-// =========================================================
-// GROUPEMENT PAR JOUR
-// =========================================================
-function groupByDay(
- sessions,
- weekStart
-) {
- const byDate =
-   new Map();
- for (
-   let i = 0;
-   i < 7;
-   i++
- ) {
-   const iso =
-     addDaysISO(
-       weekStart,
-       i
-     );
-   byDate.set(
-     iso,
-     []
-   );
- }
- for (
-   const s of sessions
- ) {
-   if (
-     byDate.has(s.date)
-   ) {
-     byDate
-       .get(s.date)
-       .push(s);
-   }
- }
- return [
-   ...byDate.entries()
- ];
+
+function addChip(parent, str, color) {
+  const chip = parent.addStack();
+  chip.setPadding(3, 7, 3, 7);
+  chip.cornerRadius = 8;
+  chip.backgroundColor = new Color(color.hex, 0.16);
+  addText(chip, str, Font.semiboldRoundedSystemFont(11), color);
+  return chip;
 }
-// =========================================================
-// BARRE DE PROGRESSION
-// =========================================================
-//
-// Barre simple avec remplissage depuis la gauche.
-//
-// ratio = valeur / valeurMax
-//
-// =========================================================
-function addProgressBar(
- w,
- value,
- maxValue,
- width,
- height,
- colorHex
-) {
- const ratio =
-   maxValue > 0
-     ? Math.max(
-         0,
-         Math.min(
-           1,
-           value /
-             maxValue
-         )
-       )
-     : 0;
- const container =
-   w.addStack();
- container
-   .layoutHorizontally();
- container.addSpacer();
- const bar =
-   container.addStack();
- bar.size =
-   new Size(
-     width,
-     height
-   );
- bar.backgroundColor =
-   new Color(
-     "#2a3142"
-   );
- bar.cornerRadius =
-   height / 2;
- bar.layoutHorizontally();
- const fillWidth =
-   width * ratio;
- if (
-   fillWidth > 0
- ) {
-   const fill =
-     bar.addStack();
-   fill.size =
-     new Size(
-       fillWidth,
-       height
-     );
-   fill.backgroundColor =
-     new Color(
-       colorHex
-     );
-   fill.cornerRadius =
-     height / 2;
- }
- bar.addSpacer();
- container.addSpacer();
+
+function gapLabel(m) {
+  const g = Math.round(m.gap);
+  return g >= 0 ? `+${fmtNum(g)}` : `−${fmtNum(-g)}`;
 }
-// =========================================================
-// DOUBLE BARRE
-// =========================================================
-//
-// Ligne 1 : réalisé
-// Ligne 2 : planifié à date
-//
-// La deuxième barre utilise exactement la couleur
-// des séances du jour non réalisées : #f5a623.
-//
-// =========================================================
-function addDoubleProgressBars(
- w,
- realLoad,
- plannedTotal,
- plannedToDate,
- width,
- height
-) {
- // -------------------------------------------------------
- // Barre réalisée
- // -------------------------------------------------------
- addProgressBar(
-   w,
-   realLoad,
-   plannedTotal,
-   width,
-   height,
-   "#35c46f"
- );
- // Petit espace entre les deux barres
- w.addSpacer(2);
- // -------------------------------------------------------
- // Barre planifiée à date
- // -------------------------------------------------------
- addProgressBar(
-   w,
-   plannedToDate,
-   plannedTotal,
-   width,
-   height,
-   "#f5a623"
- );
+
+/** En-tête des tailles moyenne et grande : anneau, semaine, compteurs, écart au plan. */
+function addHeader(w, m) {
+  const row = w.addStack();
+  row.centerAlignContent();
+  addRing(row, m, 44, 5, 12);
+  row.addSpacer(10);
+
+  const col = row.addStack();
+  col.layoutVertically();
+  addText(col, `SEMAINE ${isoWeek(m.weekStart)}`, Font.semiboldSystemFont(10), C.text2);
+  addText(col, weekRange(m.weekStart), Font.boldRoundedSystemFont(16), C.text, { scale: 0.8 });
+  const parts = [`${m.doneCount}/${m.plannedCount} séances`];
+  if (m.plannedSecs) parts.push(`${fmtDuration(m.realSecs) || "0'"} / ${fmtDuration(m.plannedSecs)}`);
+  else if (m.realSecs) parts.push(fmtDuration(m.realSecs));
+  addText(col, parts.join("  ·  "), Font.mediumSystemFont(11), C.text2, { scale: 0.8 });
+
+  row.addSpacer();
+  const right = row.addStack();
+  right.layoutVertically();
+  addChip(right, gapLabel(m), paceColor(m));
+  right.addSpacer(2);
+  const cap = centered(right);
+  addText(cap, "vs prévu", Font.mediumSystemFont(9), C.text3);
 }
+
 // =========================================================
-// CALCUL DE LA CHARGE PLANIFIÉE À DATE
+// TAILLES
 // =========================================================
-//
-// On additionne les charges planifiées des séances
-// jusqu'à aujourd'hui inclus.
-//
-// Cela permet de comparer :
-//
-//   charge réellement réalisée
-//             VS
-//   charge qui aurait dû être réalisée à ce stade
-//
-// IMPORTANT :
-// Les séances futures ne sont pas comptées dans
-// plannedToDate.
-//
-// =========================================================
-function calculatePlannedToDate(
- sessions,
- today
-) {
- let total = 0;
- for (
-   const s of sessions
- ) {
-   if (
-     !s.date ||
-     s.date > today
-   ) {
-     continue;
-   }
-   const load =
-     Number(
-       s.plannedLoad
-     );
-   if (
-     Number.isFinite(load)
-   ) {
-     total += load;
-   }
- }
- return total;
+function buildSmall(w, m) {
+  const top = w.addStack();
+  top.centerAlignContent();
+  addRing(top, m, 42, 5, 11);
+  top.addSpacer(8);
+  const col = top.addStack();
+  col.layoutVertically();
+  addText(col, `SEM. ${isoWeek(m.weekStart)}`, Font.semiboldSystemFont(10), C.text2);
+  addText(col, `${m.doneCount}/${m.plannedCount}`, Font.boldRoundedSystemFont(20), C.text);
+  top.addSpacer();
+
+  w.addSpacer();
+  const todayDay = m.days.find((d) => d.isToday);
+  const list = todayDay ? todayDay.sessions : [];
+
+  if (list.length) {
+    addText(w, "AUJOURD'HUI", Font.semiboldSystemFont(9), C.text3);
+    w.addSpacer(4);
+    list.slice(0, 2).forEach((s, i) => {
+      if (i) w.addSpacer(5);
+      const row = w.addStack();
+      row.centerAlignContent();
+      addSportTile(row, s, 24);
+      row.addSpacer(7);
+      const c = row.addStack();
+      c.layoutVertically();
+      addText(c, s.name || s.type || "Séance", Font.semiboldSystemFont(12), C.text, { scale: 0.75 });
+      const secs = s.done ? s.realSecs : s.plannedSecs;
+      const load = s.done ? s.realLoad : s.plannedLoad;
+      addText(c, [fmtDuration(secs), load != null ? `${load}` : null].filter(Boolean).join(" · "), Font.mediumSystemFont(10), C.text2);
+    });
+    return;
+  }
+
+  const rest = w.addStack();
+  rest.centerAlignContent();
+  const img = symbol(["moon.zzz.fill", "moon.fill"], 13);
+  if (img) {
+    const wi = rest.addImage(img);
+    wi.imageSize = new Size(15, 15);
+    wi.tintColor = C.text2;
+    rest.addSpacer(5);
+  }
+  addText(rest, "Repos", Font.semiboldRoundedSystemFont(14), C.text);
+  const next = m.sessions.find((s) => s.date > m.today && !s.done);
+  if (next) {
+    w.addSpacer(4);
+    addText(w, `Ensuite · ${DAY_SHORT[dayIndex(next.date)].toLowerCase()}.`, Font.mediumSystemFont(10), C.text2);
+    addText(w, next.name || next.type || "Séance", Font.semiboldSystemFont(11), C.text, { scale: 0.75 });
+  }
 }
-// =========================================================
-// COLONNES SEMAINE
-// =========================================================
-function addWeekColumns(
- w,
- days,
- today,
- width
-) {
- const gap = 6;
- const colWidth =
-   (
-     width -
-     gap * 6
-   ) / 7;
- const row =
-   w.addStack();
- row.layoutHorizontally();
- row.spacing =
-   gap;
- row.centerAlignContent();
- row.addSpacer();
- days.forEach(
-   ([date, sessions]) => {
-     const col =
-       row.addStack();
-     col.layoutVertically();
-     col.size =
-       new Size(
-         colWidth,
-         0
-       );
-     col.centerAlignContent();
-     // ---------------------------------------------------
-     // Jour
-     // ---------------------------------------------------
-     const dayLabel =
-       col.addText(
-         dayAbbrFr(date)
-       );
-     dayLabel.font =
-       Font.semiboldSystemFont(
-         8.5
-       );
-     dayLabel.textColor =
-       date === today
-         ? new Color(
-             "#f5a623"
-           )
-         : new Color(
-             "#9aa7c2"
-           );
-     dayLabel.centerAlignText();
-     col.addSpacer(3);
-     // ---------------------------------------------------
-     // Repos
-     // ---------------------------------------------------
-     if (
-       !sessions.length
-     ) {
-       const rest =
-         col.addText(
-           "–"
-         );
-       rest.font =
-         Font.systemFont(
-           11
-         );
-       rest.textColor =
-         new Color(
-           "#4a5068"
-         );
-       rest.centerAlignText();
-       return;
-     }
-     // ---------------------------------------------------
-     // Séances
-     // ---------------------------------------------------
-     sessions.forEach(
-       (s, i) => {
-         if (
-           i > 0
-         ) {
-           col.addSpacer(
-             4
-           );
-         }
-         const status =
-           getSessionStatus(
-             s
-           );
-         const badge =
-           col.addStack();
-         badge.size =
-           new Size(
-             21,
-             21
-           );
-         badge.backgroundColor =
-           new Color(
-             statusColorHex(
-               status
-             )
-           );
-         badge.cornerRadius =
-           10.5;
-         badge.centerAlignContent();
-         const icon =
-           badge.addText(
-             sportIcon(
-               normalizedType(s)
-             )
-           );
-         icon.font =
-           Font.systemFont(
-             11.5
-           );
-         icon.centerAlignText();
-         // ------------------------------------------------
-         // Durée + charge
-         // ------------------------------------------------
-         const time =
-           s.done
-             ? (
-                 s.realTime ??
-                 s.actualTime
-               )
-             : s.plannedTime;
-         const load =
-           s.done
-             ? (
-                 s.realLoad ??
-                 s.actualLoad
-               )
-             : s.plannedLoad;
-         const info =
-           [
-             shortDuration(
-               time
-             ),
-             load != null
-               ? `${load}`
-               : null
-           ]
-             .filter(Boolean)
-             .join(
-               ' · '
-             );
-         if (
-           info
-         ) {
-           col.addSpacer(
-             1
-           );
-           const infoText =
-             col.addText(
-               info
-             );
-           infoText.font =
-             Font.systemFont(
-               7.5
-             );
-           infoText.textColor =
-             new Color(
-               "#8b96b3"
-             );
-           infoText.centerAlignText();
-           infoText.minimumScaleFactor =
-             0.6;
-         }
-       }
-     );
-   }
- );
- row.addSpacer();
+
+function buildMedium(w, m) {
+  addHeader(w, m);
+  w.addSpacer();
+
+  const strip = w.addStack();
+  strip.spacing = 5;
+  strip.topAlignContent();
+
+  m.days.forEach((d) => {
+    const col = strip.addStack();
+    col.layoutVertically();
+    col.size = new Size(38, 0);
+    col.setPadding(5, 0, 6, 0);
+    col.cornerRadius = 10;
+    col.backgroundColor = d.isToday ? new Color(C.orange.hex, 0.16) : C.surface;
+
+    const accent = d.isToday ? C.orange : null;
+    addText(centered(col), DAY_LETTER[d.idx], Font.semiboldSystemFont(9), accent || C.text2);
+    addText(centered(col), `${parseIso(d.date).getDate()}`, Font.boldRoundedSystemFont(13), accent || C.text);
+    col.addSpacer(4);
+
+    if (!d.sessions.length) addText(centered(col), "–", Font.mediumSystemFont(12), C.text3);
+    d.sessions.slice(0, 2).forEach((s, i) => {
+      if (i) col.addSpacer(3);
+      addSportTile(centered(col), s, 20);
+    });
+    if (d.sessions.length > 2) {
+      col.addSpacer(2);
+      addText(centered(col), `+${d.sessions.length - 2}`, Font.semiboldSystemFont(9), C.text2);
+    }
+  });
 }
-// =========================================================
-// LIGNE POUR SMALL / LARGE
-// =========================================================
-function addSessionRow(
- w,
- session,
- showName
-) {
- const row =
-   w.addStack();
- row.centerAlignContent();
- row.spacing =
-   6;
- const status =
-   getSessionStatus(
-     session
-   );
- const style =
-   statusStyle(
-     status
-   );
- const dayText =
-   row.addText(
-     dayAbbrFr(
-       session.date
-     )
-   );
- dayText.font =
-   Font.mediumSystemFont(
-     11
-   );
- dayText.textColor =
-   new Color(
-     "#9aa7c2"
-   );
- const icon =
-   row.addText(
-     style.icon
-   );
- icon.font =
-   Font.boldSystemFont(
-     11
-   );
- icon.textColor =
-   style.color;
- if (
-   showName
- ) {
-   const name =
-     row.addText(
-       session.name ||
-       session.type ||
-       'Séance'
-     );
-   name.font =
-     Font.systemFont(
-       11
-     );
-   name.textColor =
-     Color.white();
-   name.lineLimit =
-     1;
-   row.addSpacer();
- } else {
-   row.addSpacer();
- }
- const load =
-   session.done
-     ? session.realLoad
-     : session.plannedLoad;
- const loadText =
-   row.addText(
-     load != null
-       ? `${load}`
-       : "—"
-   );
- loadText.font =
-   Font.systemFont(
-     11
-   );
- loadText.textColor =
-   new Color(
-     "#6b7690"
-   );
+
+function buildLarge(w, m) {
+  addHeader(w, m);
+  w.addSpacer(8);
+
+  // Au-delà de 9 séances dans la semaine, une seule ligne par jour (+n) pour que tout tienne.
+  const maxPerDay = m.sessions.length > 9 ? 1 : 2;
+
+  m.days.forEach((d, i) => {
+    if (i) w.addSpacer(2);
+    const row = w.addStack();
+    row.setPadding(3, 6, 3, 6);
+    row.cornerRadius = 10;
+    if (d.isToday) row.backgroundColor = new Color(C.orange.hex, 0.14);
+    row.centerAlignContent();
+
+    const date = row.addStack();
+    date.layoutVertically();
+    date.size = new Size(30, 0);
+    addText(date, DAY_SHORT[d.idx], Font.semiboldSystemFont(8), d.isToday ? C.orange : C.text2);
+    addText(date, `${parseIso(d.date).getDate()}`, Font.boldRoundedSystemFont(14), d.isToday ? C.orange : C.text);
+    row.addSpacer(8);
+
+    const list = row.addStack();
+    list.layoutVertically();
+    if (!d.sessions.length) addText(list, "Repos", Font.mediumSystemFont(12), C.text3);
+    d.sessions.slice(0, maxPerDay).forEach((s, k) => {
+      if (k) list.addSpacer(2);
+      const line = list.addStack();
+      line.centerAlignContent();
+      addSportTile(line, s, 18);
+      line.addSpacer(7);
+      addText(line, s.name || s.type || "Séance", Font.semiboldSystemFont(12), s.status === "missed" ? C.text2 : C.text, { scale: 0.8 });
+      line.addSpacer(6);
+      addText(line, fmtDuration(s.done ? s.realSecs : s.plannedSecs), Font.mediumRoundedSystemFont(11), C.text2);
+    });
+    const more = d.sessions.length - maxPerDay;
+    if (more > 0) {
+      list.addSpacer(2);
+      addText(list, `+${more} autre${more > 1 ? "s" : ""}`, Font.mediumSystemFont(10), C.text2);
+    }
+    row.addSpacer();
+  });
+
+  w.addSpacer();
+  const caption = w.addStack();
+  addText(caption, "Charge", Font.mediumSystemFont(10), C.text2);
+  caption.addSpacer();
+  addText(caption, `${fmtNum(m.realLoad)} / ${fmtNum(m.plannedLoad)}`, Font.semiboldRoundedSystemFont(10), C.text2);
+  w.addSpacer(4);
+  const bar = w.addImage(barImage(m.progress, m.markerProgress, paceColor(m), 300, 6));
+  bar.imageSize = new Size(300, 6);
 }
+
+function buildError(w, message) {
+  const row = w.addStack();
+  row.centerAlignContent();
+  const img = symbol(["wifi.exclamationmark", "exclamationmark.triangle.fill"], 14);
+  if (img) {
+    const wi = row.addImage(img);
+    wi.imageSize = new Size(16, 16);
+    wi.tintColor = C.orange;
+    row.addSpacer(6);
+  }
+  addText(row, "Planning indisponible", Font.semiboldSystemFont(13), C.text);
+  w.addSpacer(4);
+  addText(w, message, Font.systemFont(10), C.text2, { lines: 3 });
+}
+
 // =========================================================
 // CRÉATION DU WIDGET
 // =========================================================
-async function createWidget() {
- const w =
-   new ListWidget();
- w.backgroundColor =
-   new Color(
-     "#151a24"
-   );
- w.setPadding(
-   10,
-   12,
-   10,
-   12
- );
- try {
-   // -----------------------------------------------------
-   // API
-   // -----------------------------------------------------
-   const data =
-     await fetchDashboardData();
-   const cw =
-     data.currentWeekSessions;
-   const family =
-     config.widgetFamily ||
-     'medium';
-   if (
-     !cw ||
-     !cw.sessions
-   ) {
-     const empty =
-       w.addText(
-         "Aucune séance cette semaine."
-       );
-     empty.font =
-       Font.systemFont(
-         13
-       );
-     empty.textColor =
-       Color.gray();
-     return w;
-   }
-   // -----------------------------------------------------
-   // DATES
-   // -----------------------------------------------------
-   const now =
-     new Date();
-   const today =
-     localISODate(
-       now
-     );
-   const weekStart =
-     getMondayISO(
-       now
-     );
-   // -----------------------------------------------------
-   // FUSION DES SÉANCES
-   // -----------------------------------------------------
-   let sessions =
-     mergeSessions(
-       cw.sessions
-     );
-   sessions =
-     mergePlannedAndCompleted(
-       sessions
-     );
-   // -----------------------------------------------------
-   // JOURS
-   // -----------------------------------------------------
-   const days =
-     groupByDay(
-       sessions,
-       weekStart
-     );
-   // -----------------------------------------------------
-   // CHARGES
-   // -----------------------------------------------------
-   const totals =
-     cw.totals;
-   const plannedLoad =
-     Number(
-       totals.plannedLoad
-     ) || 0;
-   const realLoad =
-     Number(
-       totals.realLoad
-     ) || 0;
-   // -----------------------------------------------------
-   // CHARGE PLANIFIÉE À DATE
-   // -----------------------------------------------------
-   //
-   // Toutes les séances planifiées jusqu'à aujourd'hui
-   // inclus sont additionnées.
-   //
-   // Les séances réalisées fusionnées conservent leur
-   // plannedLoad grâce au merge précédent.
-   //
-   const plannedToDate =
-     calculatePlannedToDate(
-       sessions,
-       today
-     );
-   // -----------------------------------------------------
-   // ÉCART À DATE
-   // -----------------------------------------------------
-   const loadGap =
-     realLoad -
-     plannedToDate;
-   // -----------------------------------------------------
-   // RATIO GLOBAL
-   // -----------------------------------------------------
-   const ratio =
-     plannedLoad > 0
-       ? realLoad /
-         plannedLoad
-       : 0;
-   // -----------------------------------------------------
-   // HEADER
-   // -----------------------------------------------------
-   const header =
-     w.addStack();
-   header.centerAlignContent();
-   const title =
-     header.addText(
-       "Planning"
-     );
-   title.font =
-     Font.semiboldSystemFont(
-       13
-     );
-   title.textColor =
-     new Color(
-       "#9aa7c2"
-     );
-   header.addSpacer();
-   const count =
-     header.addText(
-       `${totals.doneCount}/${totals.plannedCount}`
-     );
-   count.font =
-     Font.boldSystemFont(
-       family === 'small'
-         ? 16
-         : 20
-     );
-   count.textColor =
-     ratio >= 1
-       ? new Color(
-           "#35c46f"
-         )
-       : new Color(
-           "#f5a623"
-         );
-   // -----------------------------------------------------
-   // CHARGE
-   // -----------------------------------------------------
-   w.addSpacer(4);
-   const loadRow =
-     w.addStack();
-   loadRow.centerAlignContent();
-   const loadCaption =
-     loadRow.addText(
-       `Charge : ${realLoad} / ${plannedLoad}`
-     );
-   loadCaption.font =
-     Font.systemFont(
-       9
-     );
-   loadCaption.textColor =
-     new Color(
-       "#6b7690"
-     );
-   loadRow.addSpacer();
-   // -----------------------------------------------------
-   // INDICATEUR AVANCE / RETARD
-   // -----------------------------------------------------
-   const gapText =
-     loadGap >= 0
-       ? `+${Math.round(loadGap)}`
-       : `${Math.round(loadGap)}`;
-   const gapLabel =
-     loadRow.addText(
-       gapText
-     );
-   gapLabel.font =
-     Font.boldSystemFont(
-       9
-     );
-   gapLabel.textColor =
-     loadGap >= 0
-       ? new Color(
-           "#35c46f"
-         )
-       : new Color(
-           "#f5a623"
-         );
-   // -----------------------------------------------------
-   // DOUBLE BARRE
-   // -----------------------------------------------------
-   w.addSpacer(2);
-   addDoubleProgressBars(
-     w,
-     realLoad,
-     plannedLoad,
-     plannedToDate,
-     family === 'small'
-       ? 126
-       : 284,
-     7
-   );
-   // -----------------------------------------------------
-   // SMALL
-   // -----------------------------------------------------
-   if (
-     family === 'small'
-   ) {
-     w.addSpacer(7);
-     const todaySessions =
-       sessions.filter(
-         s =>
-           s.date === today
-       );
-     if (
-       !todaySessions.length
-     ) {
-       const rest =
-         w.addText(
-           "Repos aujourd'hui"
-         );
-       rest.font =
-         Font.systemFont(
-           11
-         );
-       rest.textColor =
-         new Color(
-           "#6b7690"
-         );
-     } else {
-       todaySessions.forEach(
-         s =>
-           addSessionRow(
-             w,
-             s,
-             true
-           )
-       );
-     }
-   // -----------------------------------------------------
-   // MEDIUM
-   // -----------------------------------------------------
-   } else if (
-     family === 'medium'
-   ) {
-     w.addSpacer(5);
-     const weekContainer =
-       w.addStack();
-     weekContainer
-       .layoutHorizontally();
-     weekContainer
-       .centerAlignContent();
-     weekContainer.addSpacer();
-     addWeekColumns(
-       weekContainer,
-       days,
-       today,
-       284
-     );
-     weekContainer.addSpacer();
-   // -----------------------------------------------------
-   // LARGE
-   // -----------------------------------------------------
-   } else {
-     w.addSpacer(6);
-     days.forEach(
-       ([date, sessions]) => {
-         if (
-           !sessions.length
-         ) {
-           const row =
-             w.addStack();
-           row.centerAlignContent();
-           const dayText =
-             row.addText(
-               `${dayAbbrFr(date)} ${formatDayFr(date)}`
-             );
-           dayText.font =
-             Font.mediumSystemFont(
-               11
-             );
-           dayText.textColor =
-             new Color(
-               "#4a5068"
-             );
-           row.addSpacer();
-           const rest =
-             row.addText(
-               "repos"
-             );
-           rest.font =
-             Font.systemFont(
-               10
-             );
-           rest.textColor =
-             new Color(
-               "#4a5068"
-             );
-         } else {
-           sessions.forEach(
-             s =>
-               addSessionRow(
-                 w,
-                 s,
-                 true
-               )
-           );
-         }
-       }
-     );
-   }
- } catch (e) {
-   const err =
-     w.addText(
-       `Erreur: ${e.message}`
-     );
-   err.font =
-     Font.systemFont(
-       12
-     );
-   err.textColor =
-     Color.red();
- }
- return w;
+async function createWidget(family) {
+  const w = new ListWidget();
+  w.backgroundColor = C.bg;
+  w.setPadding(14, 14, 14, 14);
+  w.url = `${BASE_URL.replace(/\/+$/, "")}/planning`;
+  w.refreshAfterDate = new Date(Date.now() + REFRESH_MINUTES * 60 * 1000);
+
+  try {
+    const m = prepare((await fetchWeek()) || {});
+    if (family === "small") buildSmall(w, m);
+    else if (family === "large" || family === "extraLarge") buildLarge(w, m);
+    else buildMedium(w, m);
+  } catch (e) {
+    buildError(w, e.message);
+  }
+  return w;
 }
-// =========================================================
-// LANCEMENT
-// =========================================================
-const widget =
- await createWidget();
-if (
- config.runsInWidget
-) {
- Script.setWidget(
-   widget
- );
+
+const family = config.widgetFamily || PREVIEW_SIZE;
+const widget = await createWidget(family);
+if (config.runsInWidget) {
+  Script.setWidget(widget);
+} else if (family === "small") {
+  await widget.presentSmall();
+} else if (family === "large") {
+  await widget.presentLarge();
 } else {
- await widget.presentMedium();
+  await widget.presentMedium();
 }
 Script.complete();

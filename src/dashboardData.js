@@ -15,6 +15,7 @@ const { dateOnly, addDaysIso, weekStartMonday, dateRangeIso, todayIso, compareIs
 const { fmtTime, parseDescriptionSteps } = require('./format');
 const sessionLoad = require('./sessionLoad.json');
 const zoneCache = require('./zoneCache');
+const Calc = require('./athleteCalc');
 
 const NUM = (v, def = 0) => {
   const n = Number(v);
@@ -208,8 +209,10 @@ function buildCurrentWeekSessions(rawFutureEvents, df) {
       status,
       plannedLoad: Math.round(plannedLoad),
       plannedTime: fmtTime(movingTime),
+      plannedSecs: movingTime,
       realLoad: real ? Math.round(real.foster_load) : null,
       realTime: real ? fmtTime(real.moving_time) : null,
+      realSecs: real ? real.moving_time : null,
     };
   });
 
@@ -231,8 +234,10 @@ function buildCurrentWeekSessions(rawFutureEvents, df) {
       status: 'extra',
       plannedLoad: null,
       plannedTime: null,
+      plannedSecs: null,
       realLoad: Math.round(a.foster_load),
       realTime: fmtTime(a.moving_time),
+      realSecs: a.moving_time,
     }));
 
   const sessions = [...plannedSessions, ...extraSessions].sort((a, b) => compareIso(a.date, b.date));
@@ -242,6 +247,8 @@ function buildCurrentWeekSessions(rawFutureEvents, df) {
     realLoad: Math.round(sessions.reduce((s, x) => s + (x.realLoad || 0), 0)),
     plannedCount: plannedSessions.length,
     doneCount: sessions.filter((x) => x.done).length,
+    plannedSecs: plannedSessions.reduce((s, x) => s + x.plannedSecs, 0),
+    realSecs: sessions.reduce((s, x) => s + (x.realSecs || 0), 0),
   };
 
   return { weekStart, weekEnd, today, sessions, totals };
@@ -552,7 +559,13 @@ function buildHrZoneChart(f, canonicalWeeks, plannedCtx, profile) {
 // sur chaque activité (FTP vélo pour le vélo, FTP course pour la CAP).
 // ------------------------------------------------------------
 const POWER_ZONE_GROUP_IDS = ['EF', 'Zone grise', 'Sub-seuil', 'VO2'];
-const POWER_BUCKET_BOUNDS = [75, 90, 100];
+const POWER_BUCKET_BOUNDS = Calc.APP_ZONES.powerBounds; // défaut, sans zones de puissance chez l'athlète
+
+/** Bornes %FTP de nos 4 paliers d'après les zones de puissance Intervals.icu de l'athlète
+ * (voir Calc.appZoneBounds : calées sur la zone qui contient le seuil). */
+function powerBoundsFor(settings) {
+  return Calc.appZoneBounds(settings && settings.power_zones, 'power').bounds;
+}
 
 /** Répartit les secondes d'une zone [lowPct, highPct[ (en % d'une référence : FTP, vitesse seuil…)
  * entre des paliers délimités par `bounds` (ex: [75, 100] -> 3 paliers), au prorata du recouvrement —
@@ -637,12 +650,13 @@ function powerBucketsFromZoneTimes(a, settings) {
   const pctBounds = Array.isArray(a.icu_power_zones) && a.icu_power_zones.length
     ? a.icu_power_zones
     : settings && Array.isArray(settings.power_zones) ? settings.power_zones : null;
+  const bucketBounds = powerBoundsFor(settings);
   const acc = [0, 0, 0, 0];
   normalizeZoneTimes(a.icu_zone_times).forEach((z, i) => {
     if (z.id === 'SS') return; // sweet-spot, hors modèle Coggan à 7 paliers, ignorée
     if (pctBounds && pctBounds[i] != null) {
       const lowPct = i === 0 ? 0 : pctBounds[i - 1];
-      splitSecsByBuckets(lowPct, pctBounds[i], z.secs, POWER_BUCKET_BOUNDS).forEach((s, b) => (acc[b] += s));
+      splitSecsByBuckets(lowPct, pctBounds[i], z.secs, bucketBounds).forEach((s, b) => (acc[b] += s));
     } else {
       // Pas de %FTP configuré côté athlète : repli grossier par numéro de zone Coggan.
       const gi = powerFallbackIndex(z.id);
@@ -674,7 +688,7 @@ function buildPowerZoneChartFor(f, canonicalWeeks, profile, typesSet, refType, l
   return {
     weeks: canonicalWeeks,
     zoneIds: POWER_ZONE_GROUP_IDS,
-    pctBounds: POWER_BUCKET_BOUNDS,
+    pctBounds: powerBoundsFor(refSettings),
     sports: agg.sports,
     rows: agg.rows,
     refs, // { byWeek: {semaine: [W…]}, changes: [{date, from, to}], current }
@@ -687,7 +701,7 @@ function buildPowerZoneChart(f, canonicalWeeks, profile, plannedCtx) {
     bike.planned = buildPlannedPowerRows(plannedCtx.futureRaw, profile, plannedCtx.today, plannedCtx.realActivityDates);
     if (!bike.zoneIds.length && bike.planned.rows.length) {
       bike.zoneIds = POWER_ZONE_GROUP_IDS; // pas d'historique mais du planifié
-      bike.pctBounds = POWER_BUCKET_BOUNDS;
+      bike.pctBounds = powerBoundsFor(sportSettingsFor(profile, 'Ride'));
     }
   }
   return {
@@ -703,7 +717,13 @@ function buildPowerZoneChart(f, canonicalWeeks, profile, plannedCtx) {
 // Bornes hautes INCLUSES (une cible à 101% reste au seuil) : voir les comparaisons strictes "> borne".
 // ------------------------------------------------------------
 const PACE_ZONE_GROUP_IDS = ['EF', 'Zone grise', 'Sub-seuil', 'VO2'];
-const PACE_BUCKET_BOUNDS = [75, 90, 101];
+const PACE_BUCKET_BOUNDS = Calc.APP_ZONES.paceBounds; // défaut, sans zones d'allure chez l'athlète
+
+/** Bornes (% de la vitesse seuil) de nos 4 paliers d'après les zones d'allure Intervals.icu de
+ * l'athlète (voir Calc.appZoneBounds). */
+function paceBoundsFor(settings) {
+  return Calc.appZoneBounds(settings && settings.pace_zones, 'pace').bounds;
+}
 const DEFAULT_PACE_ZONES = [77.5, 87.7, 94.3, 100, 103.4, 111.5, 999]; // défaut Intervals.icu
 
 // Toutes les sorties sont classées SECONDE PAR SECONDE dans nos 4 zones à partir des flux bruts
@@ -766,7 +786,7 @@ function hillyRanges(intervals) {
  * une bonne partie d'une sortie plate. Échantillons à l'arrêt ou après un trou d'enregistrement
  * ignorés. Renvoie { secs: [4], hillySecs } ou null.
  */
-function runSecsByZone(st, threshold, { hillBasis = 'gap', ftp = null, ranges = [] } = {}) {
+function runSecsByZone(st, threshold, { hillBasis = 'gap', ftp = null, ranges = [], paceBounds = PACE_BUCKET_BOUNDS, powerBounds = POWER_BUCKET_BOUNDS } = {}) {
   const { time, velocity_smooth: speed } = st;
   if (!Array.isArray(time) || !Array.isArray(speed)) return null;
   const n = Math.min(time.length, speed.length);
@@ -785,22 +805,35 @@ function runSecsByZone(st, threshold, { hillBasis = 'gap', ftp = null, ranges = 
     const hv = hilly[i] ? hillValues[i] : null;
     if (hilly[i] && Number.isFinite(hv)) {
       bucket = hillBasis === 'watts'
-        ? bucketIndex((hv / ftp) * 100, POWER_BUCKET_BOUNDS)
-        : bucketIndex((hv / threshold) * 100, PACE_BUCKET_BOUNDS, true);
+        ? bucketIndex((hv / ftp) * 100, powerBounds)
+        : bucketIndex((hv / threshold) * 100, paceBounds, true);
       hillySecs += dt;
     } else {
-      bucket = bucketIndex((v / threshold) * 100, PACE_BUCKET_BOUNDS, true); // borne haute incluse
+      bucket = bucketIndex((v / threshold) * 100, paceBounds, true); // borne haute incluse
     }
     secs[bucket] += dt;
   }
   return { secs, hillySecs };
 }
 
+/** Clé de cache des temps par palier d'une sortie CAP (voir streamRunBuckets). Les bornes en font
+ * partie : un changement de zones chez l'athlète recalcule ses sorties. */
+function runBucketsKey(apiKey, activity, threshold, { hillBasis = 'gap', ftp = null, paceBounds = PACE_BUCKET_BOUNDS, powerBounds = POWER_BUCKET_BOUNDS } = {}) {
+  return zoneCache.cacheKey(apiKey, 'run4', activity.id, threshold, hillBasis, ftp, paceBounds.join('/'), hillBasis === 'watts' ? powerBounds.join('/') : '');
+}
+
 /** Temps par palier d'une sortie CAP depuis ses flux et ses intervalles (voir runSecsByZone), mis en
- * cache. `ftp` n'est utilisé que si `hillBasis` = 'watts'. */
-async function streamRunBuckets(apiKey, activity, threshold, { hillBasis = 'gap', ftp = null } = {}) {
-  const key = zoneCache.cacheKey(apiKey, 'run3', activity.id, threshold, hillBasis, ftp);
-  const hit = zoneCache.get(key);
+ * cache. `ftp` n'est utilisé que si `hillBasis` = 'watts' ; `prefetched` : l'appelant a déjà chargé
+ * la clé depuis le cache partagé (zoneCache.prefetch). Les nouveaux résultats partent dans le
+ * cache partagé au `zoneCache.flush(apiKey)` de l'appelant. */
+async function streamRunBuckets(apiKey, activity, threshold, opts = {}) {
+  const { hillBasis = 'gap', ftp = null, paceBounds = PACE_BUCKET_BOUNDS, powerBounds = POWER_BUCKET_BOUNDS } = opts;
+  const key = runBucketsKey(apiKey, activity, threshold, opts);
+  let hit = zoneCache.get(key);
+  if (hit === undefined && !opts.prefetched) {
+    await zoneCache.prefetch(apiKey, [key]);
+    hit = zoneCache.get(key);
+  }
   if (hit !== undefined) return hit;
   let value = null;
   try {
@@ -811,11 +844,11 @@ async function streamRunBuckets(apiKey, activity, threshold, { hillBasis = 'gap'
       fetchActivityStreams(apiKey, activity.id, flat ? ['time', 'velocity_smooth'] : ['time', 'velocity_smooth', hillField]),
       flat ? null : fetchActivityIntervals(apiKey, activity.id),
     ]);
-    value = runSecsByZone(st, threshold, { hillBasis, ftp, ranges: hillyRanges(iv && iv.icu_intervals) });
+    value = runSecsByZone(st, threshold, { hillBasis, ftp, ranges: hillyRanges(iv && iv.icu_intervals), paceBounds, powerBounds });
   } catch (e) {
     return null; // échec ponctuel : ne pas mettre en cache, on réessaiera au prochain chargement
   }
-  zoneCache.set(key, value);
+  zoneCache.set(apiKey, key, value);
   return value;
 }
 
@@ -840,11 +873,12 @@ function paceBucketsFromZoneTimes(a, field, settings) {
   const pct = Array.isArray(a.pace_zones) && a.pace_zones.length
     ? a.pace_zones
     : settings && Array.isArray(settings.pace_zones) && settings.pace_zones.length ? settings.pace_zones : DEFAULT_PACE_ZONES;
+  const bucketBounds = paceBoundsFor(settings);
   const acc = [0, 0, 0, 0];
   times.forEach((z, i) => {
     if (pct[i] == null) return;
     const lowPct = i === 0 ? 0 : pct[i - 1];
-    splitSecsByBuckets(lowPct, pct[i], z.secs, PACE_BUCKET_BOUNDS).forEach((s, b) => (acc[b] += s));
+    splitSecsByBuckets(lowPct, pct[i], z.secs, bucketBounds).forEach((s, b) => (acc[b] += s));
   });
   return acc;
 }
@@ -878,10 +912,22 @@ async function buildPaceZoneChart(f, canonicalWeeks, profile, apiKey, plannedCtx
     const withStream = runRows.filter(
       (a) => a.id != null && thresholdFor(a) > 0 && (!Array.isArray(a.stream_types) || a.stream_types.includes('velocity_smooth'))
     );
-    const computed = await mapWithConcurrency(withStream, STREAM_FETCH_CONCURRENCY, (a) => {
+    const optsFor = (a) => {
       const settings = sportSettingsFor(profile, a.type) || refSettings;
-      return streamRunBuckets(apiKey, a, thresholdFor(a), { hillBasis: runHillBasis(a, settings), ftp: runFtp(a, settings) });
-    });
+      return {
+        hillBasis: runHillBasis(a, settings),
+        ftp: runFtp(a, settings),
+        paceBounds: paceBoundsFor(settings),
+        powerBounds: powerBoundsFor(settings),
+      };
+    };
+    // Tout le lot en une lecture du cache partagé ; seules les sorties jamais calculées coûtent des
+    // appels Intervals.icu, et leurs résultats repartent en une écriture.
+    await zoneCache.prefetch(apiKey, withStream.map((a) => runBucketsKey(apiKey, a, thresholdFor(a), optsFor(a))));
+    const computed = await mapWithConcurrency(withStream, STREAM_FETCH_CONCURRENCY, (a) =>
+      streamRunBuckets(apiKey, a, thresholdFor(a), { ...optsFor(a), prefetched: true })
+    );
+    await zoneCache.flush(apiKey);
     withStream.forEach((a, i) => computed[i] && fromStreams.set(a.id, computed[i].secs));
   }
 
@@ -909,7 +955,7 @@ async function buildPaceZoneChart(f, canonicalWeeks, profile, apiKey, plannedCtx
   return {
     weeks: canonicalWeeks,
     zoneIds: PACE_ZONE_GROUP_IDS,
-    pctBounds: PACE_BUCKET_BOUNDS,
+    pctBounds: paceBoundsFor(refSettings),
     pace, // { sports, rows, refs: { byWeek: {semaine: [s/km…]}, changes, current } }
     // Sorties antérieures au réglage du seuil, recalculées avec la plus ancienne allure seuil connue.
     recomputedCount: runRows.filter((a) => !(a.threshold_pace > 0) && fromStreams.has(a.id)).length,
@@ -1043,7 +1089,7 @@ function powerTargetBucket(step, settings) {
   if (p.units === '%ftp') pct = targetMid(p);
   else if (p.units === 'w' && ftp) pct = (targetMid(p) / ftp) * 100;
   else if (p.units === 'power_zone') pct = zoneTargetMid(p, settings && settings.power_zones);
-  return pct != null ? bucketIndex(pct, POWER_BUCKET_BOUNDS) : null;
+  return pct != null ? bucketIndex(pct, powerBoundsFor(settings)) : null;
 }
 
 /** Palier d'allure (0-3) d'une étape d'après sa cible d'allure, ou null si pas de cible. */
@@ -1059,7 +1105,7 @@ function paceTargetBucket(step, settings) {
     const secPerKm = targetMid(t);
     if (secPerKm > 0) pct = (1000 / secPerKm / threshold) * 100;
   }
-  return pct != null ? bucketIndex(pct, PACE_BUCKET_BOUNDS, true) : null;
+  return pct != null ? bucketIndex(pct, paceBoundsFor(settings), true) : null;
 }
 
 /** Projection puissance vélo : cible %FTP / watts / zone de puissance, sinon FC
@@ -1208,12 +1254,12 @@ function zoneReference(isBike, settings, { thresholdSpeed, ftp } = {}) {
   if (isBike) {
     const f = ftp > 0 ? ftp : settings && settings.ftp > 0 ? settings.ftp : null;
     if (!f) return { ref: null, bounds: null };
-    const w = POWER_BUCKET_BOUNDS.map((p) => Math.round((f * p) / 100));
+    const w = powerBoundsFor(settings).map((p) => Math.round((f * p) / 100));
     return { ref: `FTP ${Math.round(f)} W`, bounds: [`< ${w[0]} W`, `${w[0]}–${w[1]} W`, `${w[1]}–${w[2]} W`, `> ${w[2]} W`] };
   }
   const v = thresholdSpeed > 0 ? thresholdSpeed : settings && settings.threshold_pace > 0 ? settings.threshold_pace : null;
   if (!v) return { ref: null, bounds: null };
-  const p = PACE_BUCKET_BOUNDS.map((pct) => fmtPaceSecs(1000 / ((v * pct) / 100)));
+  const p = paceBoundsFor(settings).map((pct) => fmtPaceSecs(1000 / ((v * pct) / 100)));
   return {
     ref: `seuil ${fmtPaceSecs(1000 / v)}/km`,
     bounds: [`> ${p[0]}/km`, `${p[0]}–${p[1]}/km`, `${p[1]}–${p[2]}/km`, `< ${p[2]}/km`],
@@ -1252,7 +1298,8 @@ async function realizedActivityZones(apiKey, activity, profile, intervals = []) 
     const ftp = runFtp(activity, settings);
     const hasStream = !Array.isArray(activity.stream_types) || activity.stream_types.includes('velocity_smooth');
     if (threshold && hasStream && activity.id != null) {
-      const r = await streamRunBuckets(apiKey, activity, threshold, { hillBasis: basis, ftp });
+      const r = await streamRunBuckets(apiKey, activity, threshold, { hillBasis: basis, ftp, paceBounds: paceBoundsFor(settings), powerBounds: powerBoundsFor(settings) });
+      await zoneCache.flush(apiKey);
       if (r) {
         secs = r.secs;
         hillyMin = Math.round(r.hillySecs / 60);
@@ -1270,9 +1317,9 @@ async function realizedActivityZones(apiKey, activity, profile, intervals = []) 
     });
     intervalZones = intervals.map((iv, k) => {
       const b = intervalBases[k];
-      if (b === 'watts') return bucketIndex((iv.average_watts / ftp) * 100, POWER_BUCKET_BOUNDS);
+      if (b === 'watts') return bucketIndex((iv.average_watts / ftp) * 100, powerBoundsFor(settings));
       const speed = b === 'gap' ? iv.gap : iv.average_speed;
-      return threshold && speed > 0 ? bucketIndex((speed / threshold) * 100, PACE_BUCKET_BOUNDS, true) : null;
+      return threshold && speed > 0 ? bucketIndex((speed / threshold) * 100, paceBoundsFor(settings), true) : null;
     });
     reference = zoneReference(false, settings, { thresholdSpeed: threshold });
     if (basis === 'watts' && ftp && reference.ref) reference.ref = `${reference.ref} · FTP CAP ${Math.round(ftp)} W`;
@@ -1282,7 +1329,7 @@ async function realizedActivityZones(apiKey, activity, profile, intervals = []) 
     const ftp = activity.icu_ftp > 0 ? activity.icu_ftp : settings && settings.ftp > 0 ? settings.ftp : null;
     if (ftp) {
       intervalZones = intervals.map((iv) =>
-        iv.average_watts > 0 ? bucketIndex((iv.average_watts / ftp) * 100, POWER_BUCKET_BOUNDS) : null
+        iv.average_watts > 0 ? bucketIndex((iv.average_watts / ftp) * 100, powerBoundsFor(settings)) : null
       );
     }
     reference = zoneReference(true, settings, { ftp });
@@ -1711,4 +1758,16 @@ async function buildDashboardData({
   };
 }
 
-module.exports = { buildDashboardData, classifyPlannedSessions, buildRealizedZoneHistory, realizedActivityZones };
+/** Données du widget iOS "Semaine" : uniquement la semaine en cours (calendrier + activités de lundi
+ * à dimanche), soit 2 lectures Intervals.icu légères au lieu de tout le dashboard. */
+async function buildWeekWidgetData({ apiKey, athleteId = '0' }) {
+  const weekStart = weekStartMonday(todayIso());
+  const weekEnd = addDaysIso(weekStart, 6);
+  const [events, activities] = await Promise.all([
+    fetchCalendarEvents(apiKey, weekStart, weekEnd, athleteId),
+    fetchIntervalsEvents(apiKey, weekStart, weekEnd, athleteId),
+  ]);
+  return { currentWeekSessions: buildCurrentWeekSessions(events, prepareActivities(activities)) };
+}
+
+module.exports = { buildDashboardData, buildWeekWidgetData, classifyPlannedSessions, buildRealizedZoneHistory, realizedActivityZones };
