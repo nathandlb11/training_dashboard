@@ -143,12 +143,35 @@
   }
 
   // ── Modèle à 4 zones utilisé par l'appli (graphiques, analyse des séances) ──
-  // Mêmes bornes que src/dashboardData.js (PACE_BUCKET_BOUNDS / POWER_BUCKET_BOUNDS).
+  // Bornes par défaut, utilisées seulement si l'athlète n'a pas de zones exploitables dans Intervals.icu.
   const APP_ZONES = {
     names: ['EF', 'Zone grise', 'Sub-seuil', 'VO2'],
     paceBounds: [75, 90, 101],
     powerBounds: [75, 90, 100],
   };
+
+  /**
+   * Bornes (% du seuil) des 4 zones de l'appli d'après les zones Intervals.icu de l'athlète
+   * (`zones` : bornes hautes en %, la dernière ouverte à 999), calées sur le seuil :
+   * Sub-seuil = la zone qui contient 100 %, Zone grise = celle juste en dessous, EF = toutes les
+   * zones plus basses, VO2 = toutes les zones au-dessus. Ex. Coggan [55, 75, 90, 105, 120, 150, 999]
+   * -> [75, 90, 105] ; modèle de l'appli [75, 90, 101, 999] -> [75, 90, 101].
+   * Repli sur les bornes par défaut si les zones manquent ou ne permettent pas ce découpage.
+   * Renvoie { bounds: [3], fromAthlete, groups: [[indices des zones Intervals.icu] × 4] | null }.
+   */
+  function appZoneBounds(zones, kind) {
+    const fallback = kind === 'power' ? APP_ZONES.powerBounds : APP_ZONES.paceBounds;
+    const z = Array.isArray(zones) ? zones.map(Number) : [];
+    const ok = z.length >= 3 && z.every((b, i) => Number.isFinite(b) && (i === 0 || b > z[i - 1]));
+    const t = ok ? z.findIndex((b) => b >= 100) : -1;
+    if (t < 2 || z[t] >= 300) return { bounds: fallback.slice(), fromAthlete: false, groups: null };
+    const range = (a, b) => Array.from({ length: Math.max(0, b - a + 1) }, (_, i) => a + i);
+    return {
+      bounds: [z[t - 2], z[t - 1], z[t]],
+      fromAthlete: true,
+      groups: [range(0, t - 2), [t - 1], [t], range(t + 1, z.length - 1)],
+    };
+  }
 
   // ── Tests ─────────────────────────────────────────────────────────────────
   /** FTP (W) estimée d'un test de 20 min : 95 % de la puissance moyenne. */
@@ -211,6 +234,7 @@
     frielHrZones,
     hrMaxZones,
     APP_ZONES,
+    appZoneBounds,
     ftpFrom20min,
     ftpFromRamp,
     lthrFrom20minHr,

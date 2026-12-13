@@ -1043,7 +1043,7 @@
         ...tag(bike && bike.planned && bike.planned.rows, 'Vélo', bikeSubSelection),
       ];
       const weeks = [...new Set([...((pace && pace.weeks) || []), ...((bike && bike.weeks) || [])])].sort();
-      caption.textContent = `CAP : zones d'allure (allure réelle, ≤ 75 / 90 / 101 % de la vitesse seuil). Vélo : zones de puissance (75 / 90 / 100 % FTP). Références propres à chaque sortie. Barres claires = projection des séances planifiées.`;
+      caption.textContent = `CAP : zones d'allure de l'athlète (≤ ${((pace && pace.pctBounds) || [75, 90, 101]).join(' / ')} % de la vitesse seuil). Vélo : zones de puissance de l'athlète (${((bike && bike.pctBounds) || [75, 90, 100]).join(' / ')} % FTP). Références propres à chaque sortie. Barres claires = projection des séances planifiées.`;
       // Détail CAP / Vélo pour les zones jaune et rouge uniquement.
       const afterLabel = (ctx) => {
         const ds = ctx.dataset;
@@ -1415,24 +1415,6 @@
         </div>
       </div>
 
-      <details class="expander">
-        <summary>📖 Comment interpréter ACWR ?</summary>
-        <p>L'ACWR compare la charge récente à ta charge habituelle.</p>
-        <p><strong>ACWR = charge de la semaine / charge chronique</strong></p>
-        <p>La charge chronique correspond à la moyenne des semaines précédentes, avec un maximum de 4 semaines.</p>
-        <p>En dessous de 4 semaines d'historique, l'ACWR n'est pas affiché (pas assez de recul) — seules les barres de charge Foster hebdomadaire (réelle / planifiée) restent visibles.</p>
-        <table>
-          <thead><tr><th>ACWR</th><th>Lecture pratique</th></tr></thead>
-          <tbody>
-            <tr><td>&lt; 0,8</td><td>Charge nettement inférieure à l'habitude</td></tr>
-            <tr><td>0,8 – 1,0</td><td>Charge plutôt basse</td></tr>
-            <tr><td><strong>1,0 – 1,3</strong></td><td><strong>Zone de référence affichée sur le graphique</strong></td></tr>
-            <tr><td>1,3 – 1,5</td><td>Hausse importante → vigilance</td></tr>
-            <tr><td>&gt; 1,5</td><td>Pic de charge → vigilance importante</td></tr>
-          </tbody>
-        </table>
-        <p>Une semaine de récupération avec un ACWR faible est normale et peut être parfaitement souhaitable dans une planification trail.</p>
-      </details>
 
       <div class="grid-2">
         <div class="card">

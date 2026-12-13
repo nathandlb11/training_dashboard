@@ -84,29 +84,44 @@
     </div></div>`;
   }
 
+  /** Couleur d'une zone selon son rang : du bleu (récupération) au rouge (zones hautes). */
+  function zoneColor(i, n) {
+    const palette = ['#3b82f6', '#06b6d4', '#22c55e', '#eab308', '#f97316', '#ef4444', '#a855f7'];
+    if (n <= 1) return palette[0];
+    return palette[Math.round((i / (n - 1)) * (palette.length - 1))];
+  }
+
   /** Zones à 4 paliers de l'appli traduites dans l'unité de l'athlète (lecture seule). */
   function appZonesHtml(s) {
     const f = form[s];
     const colors = ['#3b82f6', '#94a3b8', '#f59e0b', '#ef4444'];
     const pctLabels = (b) => [`< ${b[0]} %`, `${b[0]}–${b[1]} %`, `${b[1]}–${b[2]} %`, `> ${b[2]} %`];
+    // Bornes calées sur les zones Intervals.icu de l'athlète (celles du formulaire, donc à jour
+    // des modifications non encore enregistrées) ; repli sur les bornes par défaut de l'appli.
+    const kind = s === 'run' ? 'pace' : 'power';
+    const app = C.appZoneBounds(f[`${kind}_zones`], kind);
+    const zoneNames = f[`${kind}_zone_names`] || [];
+    const groupLabel = (i) => (app.groups && app.groups[i].length
+      ? app.groups[i].map((k) => escHtml(zoneNames[k] || `Z${k + 1}`)).join(' + ')
+      : '');
     let rows;
     if (s === 'run') {
       const v = f.threshold_pace;
       if (!(v > 0)) return '';
-      const b = C.APP_ZONES.paceBounds;
+      const b = app.bounds;
       const p = b.map((pct) => C.fmtPace(1000 / ((v * pct) / 100)));
       const pct = pctLabels(b);
       rows = [`> ${p[0]}/km`, `${p[0]} – ${p[1]}/km`, `${p[1]} – ${p[2]}/km`, `< ${p[2]}/km`].map((r, i) => [r, pct[i]]);
     } else {
       if (!(f.ftp > 0)) return '';
-      const b = C.APP_ZONES.powerBounds;
+      const b = app.bounds;
       const w = b.map((pct) => Math.round((f.ftp * pct) / 100));
       const pct = pctLabels(b);
       rows = [`< ${w[0]} W`, `${w[0]} – ${w[1]} W`, `${w[1]} – ${w[2]} W`, `> ${w[2]} W`].map((r, i) => [r, pct[i]]);
     }
-    return `<div class="card"><div class="card-head"><h3 class="card-title">Zones utilisées par l'appli</h3><span class="caption">Graphiques « Travail par zone » et analyse des séances</span></div>
+    return `<div class="card"><div class="card-head"><h3 class="card-title">Zones utilisées par l'appli</h3><span class="caption">Graphiques « Travail par zone » et analyse des séances, d'après ${app.fromAthlete ? `les zones ${kind === 'pace' ? "d'allure" : 'de puissance'} ci-dessous` : 'les bornes par défaut (zones de l\'athlète inexploitables)'}</span></div>
       <div class="app-zones">${C.APP_ZONES.names.map((n, i) => `<div class="app-zone" style="border-top-color:${colors[i]}">
-        <span class="app-zone-name">${n}</span><span class="app-zone-range">${rows[i][0]}</span><span class="caption">${rows[i][1]} ${s === 'run' ? 'de la vitesse seuil' : 'FTP'}</span></div>`).join('')}</div>
+        <span class="app-zone-name">${n}</span><span class="app-zone-range">${rows[i][0]}</span><span class="caption">${rows[i][1]} ${s === 'run' ? 'de la vitesse seuil' : 'FTP'}</span>${groupLabel(i) && groupLabel(i) !== escHtml(n) ? `<span class="app-zone-map">${groupLabel(i)}</span>` : ''}</div>`).join('')}</div>
       ${s === 'run' ? '<p class="caption" style="margin:8px 0 0;">Sur les intervalles vallonnés, l\'analyse utilise la VAP (ou la puissance) plutôt que l\'allure.</p>' : ''}
     </div>`;
   }
@@ -143,13 +158,13 @@
         const parts = [];
         if (f.lthr > 0) parts.push(`${i === 0 ? '< ' : `${Math.round(((low + 1) / f.lthr) * 100)} – `}${Math.round((b / f.lthr) * 100)} % seuil`);
         if (f.max_hr > 0) parts.push(`${Math.round((b / f.max_hr) * 100)} % max`);
-        range = `${i === 0 ? `≤ ${b}` : `${low + 1} – ${b}`} bpm${parts.length ? ` · ${parts.join(' · ')}` : ''}`;
+        range = `${i === 0 ? `≤ ${b}` : `${low + 1} – ${b}`} bpm${parts.length ? `<span class="zone-range-sub">${parts.join(' · ')}</span>` : ''}`;
       }
       const boundCell = last
         ? `<span class="caption">${kind === 'hr' ? `${b} (FC max)` : 'ouverte'}</span>`
         : `<input type="number" class="zone-bound" data-kind="${kind}" data-i="${i}" value="${b}" step="${kind === 'hr' ? 1 : 0.1}" />`;
       return `<tr>
-        <td><input type="text" class="zone-name" data-kind="${kind}" data-i="${i}" value="${escHtml(names[i] ?? `Zone ${i + 1}`)}" maxlength="40" /></td>
+        <td><div class="zone-name-cell"><span class="zone-swatch" style="background:${zoneColor(i, bounds.length)}"></span><input type="text" class="zone-name" data-kind="${kind}" data-i="${i}" value="${escHtml(names[i] ?? `Zone ${i + 1}`)}" maxlength="40" /></div></td>
         <td>${boundCell}</td>
         <td class="zone-range">${range}</td>
         <td>${bounds.length > 2 ? `<button type="button" class="icon-mini zone-del" data-kind="${kind}" data-i="${i}" title="Supprimer la zone">✕</button>` : ''}</td>
@@ -342,9 +357,12 @@
     return `<tr${outlier ? ' class="row-outlier"' : ''}><td>${label}${method ? `<div class="caption">${escHtml(method)}</div>` : ''}</td><td><strong class="val">${valueHtml}</strong></td><td class="caption">${current}</td><td>${applyHtml || ''}</td></tr>`;
   }
 
+  const groupRow = (title) => `<tr class="est-group"><td colspan="4">${title}</td></tr>`;
+
   function hrEstimateRows(hr, s) {
     const cur = loaded && loaded[s] ? loaded[s] : {};
     let rows = '';
+    if (hr && (hr.lthr || hr.maxHr)) rows += groupRow('Fréquence cardiaque');
     if (hr && hr.lthr) rows += estimateRow('FC seuil', `${hr.lthr.value} bpm`, cur.lthr ? `${cur.lthr} bpm` : '–', hr.lthr.method, applyBtn(s, { lthr: hr.lthr.value }));
     if (hr && hr.maxHr) {
       const lower = cur.max_hr && hr.maxHr.value < cur.max_hr;
@@ -369,6 +387,7 @@
       : '<p class="caption">Aucun record de course à pied sur la période.</p>';
     let est = '';
     const curPace = cur.threshold_pace > 0 ? paceOf(cur.threshold_pace) : '–';
+    if (d.vdot || d.criticalSpeed) est += groupRow('Allure');
     if (d.vdot) {
       est += estimateRow(`Allure seuil — VDOT ${d.vdot.value}`, paceOf(d.vdot.thresholdSpeed), curPace, `88 % du VDOT du meilleur record (${d.vdot.from})`,
         applyBtn('run', { threshold_pace: round(d.vdot.thresholdSpeed, 4) }));
@@ -381,7 +400,7 @@
     est += hrEstimateRows(d.hr, 'run');
     return `<div class="athlete-grid-2">
       <div><h4 class="field-sub">Meilleurs temps ${d.gap ? '(VAP)' : ''}</h4>${records}${hrPointsHtml(d.hr)}</div>
-      <div><h4 class="field-sub">Estimations</h4>${est ? `<table class="zone-table estimate-table"><thead><tr><th></th><th>Estimation</th><th>Actuel</th><th></th></tr></thead><tbody>${est}</tbody></table>` : '<p class="caption">Pas assez de données.</p>'}
+      <div><h4 class="field-sub">Estimations</h4>${est ? `<table class="zone-table estimate-table"><thead><tr><th>Méthode</th><th>Estimation</th><th>Actuel</th><th></th></tr></thead><tbody>${est}</tbody></table>` : '<p class="caption">Pas assez de données.</p>'}
         <p class="caption">🏁 = activité marquée comme course. Le VDOT n'est calculé qu'à partir de 3 km.</p></div>
     </div>`;
   }
@@ -393,12 +412,17 @@
       ? `<table class="zone-table"><thead><tr><th>Durée</th><th>Puissance</th>${w ? '<th>W/kg</th>' : ''}<th>Activité</th></tr></thead><tbody>
         ${d.records.map((r) => `<tr${outlierAttrs(r)}><td>${r.label}</td><td><span class="val">${r.watts} W</span>${outlierNote(r)}</td>${w ? `<td><span class="val">${round(r.watts / w, 2)}</span></td>` : ''}<td>${activityCell(r.activity)}</td></tr>`).join('')}</tbody></table>${outlierLegend(d.records)}`
       : '<p class="caption">Aucune donnée de puissance vélo sur la période.</p>';
-    let est = d.estimates.map((e) => estimateRow('FTP', `${e.ftp} W`, cur.ftp ? `${cur.ftp} W` : '–', e.outlier ? `${e.label} — écartée : ${e.reason}` : e.label,
-      e.outlier ? '' : applyBtn('ride', { ftp: e.ftp }), e.outlier)).join('');
+    let est = d.estimates.length ? groupRow('FTP') : '';
+    est += d.estimates.map((e) => {
+      const name = e.label.replace(/^eFTP Intervals\.icu — /, '');
+      const method = e.label !== name ? 'eFTP Intervals.icu' : '';
+      return estimateRow(escHtml(name), `${e.ftp} W`, cur.ftp ? `${cur.ftp} W` : '–', e.outlier ? `${method ? `${method} — ` : ''}écartée : ${e.reason}` : method,
+        e.outlier ? '' : applyBtn('ride', { ftp: e.ftp }), e.outlier);
+    }).join('');
     est += hrEstimateRows(d.hr, 'ride');
     return `<div class="athlete-grid-2">
       <div><h4 class="field-sub">Puissance maximale par durée</h4>${records}${hrPointsHtml(d.hr)}</div>
-      <div><h4 class="field-sub">Estimations</h4>${est ? `<table class="zone-table estimate-table"><thead><tr><th></th><th>Estimation</th><th>Actuel</th><th></th></tr></thead><tbody>${est}</tbody></table>` : '<p class="caption">Pas assez de données.</p>'}</div>
+      <div><h4 class="field-sub">Estimations</h4>${est ? `<table class="zone-table estimate-table"><thead><tr><th>Méthode</th><th>Estimation</th><th>Actuel</th><th></th></tr></thead><tbody>${est}</tbody></table>` : '<p class="caption">Pas assez de données.</p>'}</div>
     </div>`;
   }
 

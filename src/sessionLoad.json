@@ -8,7 +8,7 @@
       "keywordRpe": [
         { "keywords": ["ef", "footing", "récup", "recup", "recovery", "endurance"], "rpe": 3 },
         { "keywords": ["sl + actif", "sortie longue trail"], "rpe": 5 },
-        { "keywords": ["long", "sl", "sortie longue"], "rpe": 4 },
+        { "keywords": ["EF+LD","long", "sl", "sortie longue"], "rpe": 4 },
         { "keywords": ["Norvégien"], "rpe": 6 },
         { "keywords": ["VMA", "test"], "rpe": 8 }
       ]

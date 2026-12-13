@@ -43,6 +43,7 @@
   d.font.size = 12;
   d.color = '#8b8d98';
   d.borderColor = 'rgba(255,255,255,0.06)';
+  d.plugins.legend.display = false;
   d.plugins.legend.labels.usePointStyle = true;
   d.plugins.legend.labels.pointStyle = 'circle';
   d.plugins.legend.labels.boxWidth = 7;
@@ -105,7 +106,11 @@
   Chart.register({
     id: 'themeColors',
     beforeInit(chart) {
-      if (isMobile()) compactForMobile(chart.config.options);
+      // Aucune légende sur les graphiques : couleurs et infobulles suffisent.
+      const opts = chart.config.options || (chart.config.options = {});
+      opts.plugins = opts.plugins || {};
+      opts.plugins.legend = Object.assign({}, opts.plugins.legend, { display: false });
+      if (isMobile()) compactForMobile(opts);
       if (isLight()) remap(chart.config.options, DARK_TO_LIGHT);
     },
   });
