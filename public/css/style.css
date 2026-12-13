@@ -1351,3 +1351,21 @@ hr.sep { border-top-color: var(--border-soft); }
   .athlete-page .estimate-table tr.est-group td { display: block; }
 }
 .athlete-page .table-scroll { max-height: none; }
+
+/* ── Marges latérales communes aux 3 onglets (Dashboard, Planification, Athlète) ──
+   Même largeur maximale et même gouttière partout (barre du haut comprise), pour que le contenu
+   reste aligné d'un onglet à l'autre ; gouttière réduite sur mobile. */
+:root { --page-max: 1500px; --page-gutter: 16px; }
+@media (max-width: 640px) { :root { --page-gutter: 16px; } }
+
+main,
+.athlete-page,
+.planning-page,
+.topbar-inner {
+  max-width: var(--page-max);
+  margin-left: auto;
+  margin-right: auto;
+  padding-left: max(var(--page-gutter), env(safe-area-inset-left));
+  padding-right: max(var(--page-gutter), env(safe-area-inset-right));
+}
+.planning-main { padding-left: 0; padding-right: 0; }
