@@ -181,6 +181,27 @@
   /** FC seuil d'un test de 20 min à vélo (Friel) : 95 % de la FC moyenne. */
   const lthrFrom20minHr = (avgHr) => (avgHr > 0 ? avgHr * 0.95 : null);
 
+  // ── Puissance critique (modèle à 2 paramètres de Monod & Scherrer) ────────
+  // Travail total = CP × t + W' : CP (W) est tenable longtemps, W' (J) est la réserve au-dessus de CP.
+  /** Domaine où le modèle est fiable (s) : trop optimiste en deçà, comme au-delà. */
+  const CP_VALID_S = [120, 1800];
+  /** CP et W' d'après deux efforts maximaux { t: s, p: W }. Renvoie { cp, wPrime } ou { error }. */
+  function criticalPower(a, b) {
+    const [short, long] = a.t <= b.t ? [a, b] : [b, a];
+    if (!(short.t > 0 && short.p > 0 && long.p > 0)) return { error: 'missing' };
+    if (long.t === short.t) return { error: 'same-duration' };
+    if (short.p <= long.p) return { error: 'not-decreasing' };
+    const cp = (long.p * long.t - short.p * short.t) / (long.t - short.t);
+    if (!(cp > 0)) return { error: 'too-steep' };
+    return { cp, wPrime: (short.p - cp) * short.t };
+  }
+  /** Puissance maximale (W) tenable pendant `secs`. */
+  const powerForDuration = ({ cp, wPrime }, secs) => (secs > 0 ? cp + wPrime / secs : null);
+  /** Durée maximale (s) à `watts` ; Infinity à CP ou en dessous (le modèle n'y prévoit pas de limite). */
+  const durationForPower = ({ cp, wPrime }, watts) => (watts > cp ? wPrime / (watts - cp) : Infinity);
+  /** FTP (W) estimée : environ 95 % de la puissance critique. */
+  const ftpFromCp = (cp) => (cp > 0 ? cp * 0.95 : null);
+
   // ── Formats ───────────────────────────────────────────────────────────────
   /** "4:05" / "4'05" / "4.05" / "245" (secondes) -> secondes ; null si invalide. */
   function parseMmSs(text) {
@@ -199,6 +220,12 @@
     const parts = String(text || '').trim().replace(/['’]/g, ':').split(':');
     if (!parts.length || parts.some((p) => !/^\d+(\.\d+)?$/.test(p))) return null;
     return parts.reduce((acc, p) => acc * 60 + Number(p), 0) || null;
+  }
+
+  /** Durée d'effort : "3:00", "1:02:00", ou un nombre seul en minutes ("12", "2,5") -> secondes ; null si invalide. */
+  function parseEffortDuration(text) {
+    const t = String(text || '').trim().replace(',', '.');
+    return /^\d+(\.\d+)?$/.test(t) ? Number(t) * 60 || null : parseHms(t);
   }
 
   function fmtPace(secPerKm) {
@@ -238,8 +265,14 @@
     ftpFrom20min,
     ftpFromRamp,
     lthrFrom20minHr,
+    CP_VALID_S,
+    criticalPower,
+    powerForDuration,
+    durationForPower,
+    ftpFromCp,
     parseMmSs,
     parseHms,
+    parseEffortDuration,
     fmtPace,
     fmtHms,
     speedToPace,

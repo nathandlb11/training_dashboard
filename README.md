@@ -122,18 +122,44 @@ période ; un clic sur une trace liste les sorties qui y passent.
   capture d'écran) : le navigateur reçoit toujours la trace complète.
 - Fond de carte au choix : plan (OpenStreetMap) ou satellite (Esri World Imagery). Les sorties virtuelles sont exclues.
 
-### Générateur de parcours vélo
+### Générateur de parcours (vélo, course, trail)
 
-Sous la carte : choisis un départ, une durée ou une distance, et si besoin un D+, une
-puissance moyenne, une direction. L'appli propose jusqu'à trois boucles, avec profil
-d'altitude et export GPX. « Routes connues » favorise les routes déjà faites à vélo,
-« Nouvelles routes » les évite.
+Sous la carte : choisis un sport, un départ, une durée ou une distance, et si besoin un
+D+, une intensité (puissance à vélo, zone à pied), une direction et des points de passage.
+L'appli propose jusqu'à trois boucles, avec profil d'altitude et export GPX. « Routes
+connues » favorise les routes déjà parcourues dans le sport, « Nouvelles routes » les évite.
 
-- Itinéraires : service public gratuit [BRouter](https://brouter.de), appelé par le
-  navigateur (12 à 21 appels par recherche). Il reçoit le départ et les points de passage.
-- Durée estimée par un bilan d'énergie calé sur les sorties route des 12 derniers mois
-  avec capteur de puissance (au moins 3, sinon modèle générique).
+- **À partir d'une séance planifiée** : elle fixe la durée et l'intensité. Les intervalles
+  sont numérotés et colorés par zone sur la carte, le profil et dans le GPX (repères).
+- **Placement des intervalles** (montée ; à pied aussi plat, vallonné, descente) : seuls
+  l'échauffement, les récupérations et le retour au calme changent de durée. La séance
+  ajustée peut être enregistrée sur Intervals.icu, après confirmation.
+- **Estimations** : formules générales, sans calage sur les sorties passées. Vélo : bilan
+  d'énergie (poids, puissance, roulement, pente, air). À pied : vitesse de la zone en % de
+  l'allure seuil, et distance-effort (1 m de D+ = 4,5 m de plat jusqu'à 30 m/km de D+,
+  puis progressif jusqu'à 10 m à partir de 85 m/km).
+- **Itinéraires** : service public gratuit [BRouter](https://brouter.de), appelé par le
+  navigateur (12 à 20 appels espacés par recherche). Il reçoit le départ et les points de passage.
+- **Import GPX** : le fichier (trace ou itinéraire) est lu dans le navigateur. Il s'affiche à côté des
+  parcours générés ; durée, pentes et séance planifiée s'y appliquent de la même façon.
+- **Analyse du relief** : carte et profil colorés selon la pente, répartition par classe, et tableau
+  des montées et descentes (longueur, pente, temps estimé, VAM, catégorie à vélo). Une montée
+  compte à partir de 20 m de dénivelé, 300 m de long et 3 % (15 m et 150 m à pied).
+- **Bibliothèque** : 200 parcours au maximum par athlète, rangés sous son identifiant Intervals.icu.
+  Stockage sans expiration dans Redis s'il est configuré, sinon dans `data/routes/` (hors git).
+  Sur Vercel, Redis est indispensable. Les tracés enregistrés contiennent le point de départ,
+  donc souvent le domicile. Les bibliothèques locale et en ligne sont distinctes.
 - Les cibles sont approchées, pas garanties : l'écart est affiché sur chaque parcours.
+
+## Onglet Athlète : tests
+
+Le sport choisi en haut de la page s'applique aux paramètres et aux tests. Course à pied : test de
+performance (VDOT). Vélo : test 20 min, test rampe et puissance critique.
+
+**Puissance critique** : deux efforts maximaux (3 et 12 min par défaut, durées modifiables) donnent
+CP = (P2 × t2 − P1 × t1) / (t2 − t1) et W' = (P1 − CP) × t1. Le prédicteur en déduit la puissance
+tenable sur une durée (CP + W' / t) ou la durée tenable à une puissance (W' / (P − CP)). Le modèle
+est fiable entre 2 et 30 min environ.
 
 ## Widget iPhone « Semaine »
 
@@ -161,13 +187,17 @@ fonctionner indépendamment via leur propre token en query string.
 server.js                 point d'entrée Express
 routes/
   dashboard.js             page /dashboard + API JSON /api/dashboard-data
-  map.js                     page /map + API JSON (sorties GPS, traces)
+  map.js                     page /map + API JSON (sorties GPS, traces, bibliothèque de parcours)
   planning.js               page /planning + API JSON (calendrier, envoi, chronique)
 src/
   intervalsApi.js           client HTTP Intervals.icu (+ cache mémoire 5 min)
   calculations.js           port des calculs pandas : charge Foster, ACWR, prévisionnel
   dashboardData.js          composition des données du dashboard pour l'API JSON
-  routeCalc.js               générateur de parcours : modèle puissance / durée, boucles, GPX (UMD)
+  routeCalc.js               générateur de parcours : modèles d'effort, boucles, GPX (UMD)
+  workoutRoute.js            séance posée sur un parcours, placement des intervalles (UMD)
+  routeClimbs.js             montées, descentes et classes de pente d'un parcours (UMD)
+  routeLibrary.js            bibliothèque de parcours par athlète (Redis ou fichier local)
+  routeProfile.js            intensités de l'athlète et séances à venir pour le générateur
   heatmapData.js             traces GPS simplifiées et encodées pour la carte
   athletes.js                liste des athlètes (compte coach)
   planningData.js            charge chronique + calendrier planifié

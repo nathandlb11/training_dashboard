@@ -3,7 +3,9 @@
 const express = require('express');
 const { getAthleteOptions } = require('../src/athletes');
 const { resolveAthleteId } = require('../src/athleteSelection');
-const { getHeatmapActivities, getHeatmapTracks, getRideProfile } = require('../src/heatmapData');
+const { getHeatmapActivities, getHeatmapTracks } = require('../src/heatmapData');
+const { getRouteProfile, getRouteSessions } = require('../src/routeProfile');
+const library = require('../src/routeLibrary');
 
 const router = express.Router();
 
@@ -56,13 +58,39 @@ router.get('/api/map/tracks', async (req, res) => {
   }
 });
 
-// Poids, FTP et modèle puissance / durée pour le générateur de parcours.
-router.get('/api/map/ride-profile', async (req, res) => {
+// Générateur de parcours : intensités de l'athlète par sport, et séances planifiées à venir.
+router.get('/api/map/route-profile', async (req, res) => {
   try {
-    res.json(await getRideProfile(getApiKey(), String(req.query.athleteId || '0')));
+    res.json(await getRouteProfile(getApiKey(), String(req.query.athleteId || '0')));
   } catch (e) {
     res.status(500).json({ error: e.message });
   }
 });
+
+router.get('/api/map/route-sessions', async (req, res) => {
+  try {
+    res.json({ sessions: await getRouteSessions(getApiKey(), String(req.query.athleteId || '0')) });
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+// Bibliothèque de parcours de l'athlète.
+const libraryHandler = (run) => async (req, res) => {
+  if (req.params.id && !/^[a-f0-9-]{36}$/.test(req.params.id)) return res.status(400).json({ error: 'Parcours invalide.' });
+  try {
+    res.set('Cache-Control', 'no-store');
+    res.json(await run(req, String(req.query.athleteId || '0')));
+  } catch (e) {
+    res.status(e.status || 500).json({ error: e.message });
+  }
+};
+router.get('/api/map/routes', libraryHandler(async (req, athleteId) => ({ routes: await library.listRoutes(getApiKey(), athleteId) })));
+router.post('/api/map/routes', express.json({ limit: '1mb' }), libraryHandler((req, athleteId) => library.saveRoute(getApiKey(), athleteId, req.body)));
+router.get('/api/map/routes/:id', libraryHandler((req, athleteId) => library.getRoute(getApiKey(), athleteId, req.params.id)));
+router.delete('/api/map/routes/:id', libraryHandler(async (req, athleteId) => {
+  await library.deleteRoute(getApiKey(), athleteId, req.params.id);
+  return { ok: true };
+}));
 
 module.exports = router;

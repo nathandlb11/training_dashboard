@@ -1943,4 +1943,21 @@ async function buildWeekWidgetData({ apiKey, athleteId = '0' }) {
   return { currentWeekSessions: buildCurrentWeekSessions(events, prepareActivities(activities), zonesById) };
 }
 
-module.exports = { buildDashboardData, buildCompareData, buildWeekWidgetData, classifyPlannedSessions, buildRealizedZoneHistory, realizedActivityZones };
+module.exports = {
+  buildDashboardData,
+  buildCompareData,
+  buildWeekWidgetData,
+  classifyPlannedSessions,
+  buildRealizedZoneHistory,
+  realizedActivityZones,
+  // Interprétation des étapes d'une séance (générateur de parcours, routeProfile.js)
+  sportSettingsFor,
+  powerBoundsFor,
+  paceBoundsFor,
+  unrollWorkoutSteps,
+  stepsFromDescription,
+  classifyBikeStep,
+  classifyRunStep,
+  runStepEstimate,
+  targetMid,
+};

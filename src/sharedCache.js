@@ -27,20 +27,22 @@ const enabled = () => Boolean(URL && TOKEN);
 
 const keyHash = (apiKey) => crypto.createHash('sha256').update(String(apiKey)).digest('hex').slice(0, 16);
 
-/** Une commande Redis (ex. ['GET', 'k']). Renvoie `result`, ou undefined en cas d'erreur / si désactivé. */
+/** Une commande Redis (ex. ['GET', 'k']) ; lève une erreur en cas d'échec (données à ne pas perdre). */
+async function strictCommand(args, timeout = TIMEOUT_MS) {
+  const res = await axios.post(URL, args, {
+    headers: { Authorization: `Bearer ${TOKEN}` },
+    timeout,
+    validateStatus: () => true,
+  });
+  if (res.status >= 400 || !res.data || res.data.error) throw new Error(`${res.status} ${(res.data && res.data.error) || ''}`.trim());
+  return res.data.result;
+}
+
+/** Même commande pour le cache : undefined en cas d'erreur / si désactivé. */
 async function command(args) {
   if (!enabled()) return undefined;
   try {
-    const res = await axios.post(URL, args, {
-      headers: { Authorization: `Bearer ${TOKEN}` },
-      timeout: TIMEOUT_MS,
-      validateStatus: () => true,
-    });
-    if (res.status >= 400 || !res.data || res.data.error) {
-      console.warn('[sharedCache]', args[0], res.status, res.data && res.data.error);
-      return undefined;
-    }
-    return res.data.result;
+    return await strictCommand(args);
   } catch (e) {
     console.warn('[sharedCache]', args[0], e.message);
     return undefined;
@@ -126,4 +128,4 @@ async function hashSetMany(apiKey, name, entries, ttlSec) {
   await command(['EXPIRE', key, String(ttlSec)]);
 }
 
-module.exports = { enabled, keyHash, getVersioned, setVersioned, bumpVersion, hashGetMany, hashSetMany };
+module.exports = { enabled, PREFIX, strictCommand, encode, decode, keyHash, getVersioned, setVersioned, bumpVersion, hashGetMany, hashSetMany };

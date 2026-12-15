@@ -19,19 +19,21 @@
           <h2 class="athlete-title">Athlète</h2>
           <p class="caption" id="athleteMeta" style="margin:2px 0 0;">Chargement des réglages…</p>
         </div>
-        <div class="segmented" id="viewSwitch" role="tablist">
-          <button type="button" class="active" data-view="settings">Paramètres</button>
-          <button type="button" data-view="tests">Tests</button>
+        <div class="athlete-inline">
+          <div class="segmented" id="sportSwitch" role="group" aria-label="Sport">
+            <button type="button" class="active" data-sport="run">🏃 Course à pied</button>
+            <button type="button" data-sport="ride">🚴 Vélo</button>
+          </div>
+          <div class="segmented" id="viewSwitch" role="group" aria-label="Vue">
+            <button type="button" class="active" data-view="settings">Paramètres</button>
+            <button type="button" data-view="tests">Tests</button>
+          </div>
         </div>
       </div>
 
       <!-- ── Paramètres ─────────────────────────────────────────── -->
       <section id="settingsView">
         <div class="athlete-toolbar">
-          <div class="segmented" id="sportSwitch">
-            <button type="button" class="active" data-sport="run">🏃 Course à pied</button>
-            <button type="button" data-sport="ride">🚴 Vélo</button>
-          </div>
           <p class="caption" style="margin:0;">Réglages enregistrés sur Intervals.icu : ils servent aussi aux calculs de zones de l'appli.</p>
         </div>
         <div id="settingsBody"><p class="caption">Chargement…</p></div>
@@ -43,10 +45,6 @@
           <div class="card-head">
             <h3 class="card-title">Données terrain</h3>
             <div class="athlete-inline">
-              <div class="segmented" id="fieldSport">
-                <button type="button" class="active" data-sport="run">🏃 CAP</button>
-                <button type="button" data-sport="ride">🚴 Vélo</button>
-              </div>
               <select id="fieldPeriod" aria-label="Période">
                 <option value="42d">6 semaines</option>
                 <option value="90d" selected>3 mois</option>
@@ -60,9 +58,9 @@
           <div id="fieldBody"><p class="caption">Chargement…</p></div>
         </div>
 
-        <div class="athlete-grid">
-          <div class="card">
-            <h3 class="card-title">🏃 Test de performance (VDOT)</h3>
+        <div>
+          <div class="card" id="runTests">
+            <h3 class="card-title">Test de performance (VDOT)</h3>
             <p class="caption" style="margin:0 0 10px;">Une performance récente donne le VDOT (Daniels &amp; Gilbert), l'allure seuil (88 % du VDOT), la VMA et les allures de répétition (méthode Bakken).</p>
             <div class="athlete-form-row">
               <div class="field"><label for="vdotFormat">Format</label>
@@ -82,21 +80,12 @@
             <div id="vdotResult"></div>
           </div>
 
-          <div class="card">
-            <h3 class="card-title">🏃 Test 30 min (Friel)</h3>
-            <p class="caption" style="margin:0 0 10px;">30 min seul à fond sur le plat. Allure seuil ≈ allure moyenne du test ; FC seuil = FC moyenne des 20 dernières minutes.</p>
-            <div class="athlete-form-row">
-              <div class="field"><label for="t30Dist">Distance en 30 min (m)</label><input type="number" id="t30Dist" min="1000" step="10" placeholder="ex. 7200" /></div>
-              <div class="field"><label for="t30Hr">FC moy. 20 dernières min</label><input type="number" id="t30Hr" min="80" max="230" placeholder="ex. 172" /></div>
-            </div>
-            <div id="t30Result"></div>
-          </div>
-
-          <div class="card">
-            <h3 class="card-title">🚴 Test vélo</h3>
+          <div class="card" id="rideTests" style="display:none;">
+            <h3 class="card-title">Tests de puissance</h3>
             <div class="segmented" id="bikeTestSwitch" style="margin-bottom:10px;">
               <button type="button" class="active" data-test="20">Test 20 min</button>
               <button type="button" data-test="ramp">Test rampe</button>
+              <button type="button" data-test="cp">Puissance critique</button>
             </div>
             <div id="bike20">
               <p class="caption" style="margin:0 0 10px;">20 min à fond après échauffement. FTP = 95 % de la puissance moyenne ; FC seuil = 95 % de la FC moyenne (Friel).</p>
@@ -111,7 +100,24 @@
                 <div class="field"><label for="rampW">Meilleure minute (W)</label><input type="number" id="rampW" min="80" max="900" placeholder="ex. 340" /></div>
               </div>
             </div>
+            <div id="bikeCp" style="display:none;">
+              <p class="caption" style="margin:0 0 10px;">Deux efforts maximaux de durées différentes, bien récupérés entre les deux (idéalement deux jours distincts). Choisis un effort court de 2 à 5 min et un effort long de 10 à 20 min.</p>
+              <div class="athlete-form-row">
+                <div class="field"><label for="cpT1">Effort court : durée</label><input type="text" id="cpT1" value="3:00" autocomplete="off" /></div>
+                <div class="field"><label for="cpW1">Puissance moy. (W)</label><input type="number" id="cpW1" min="50" max="1500" placeholder="ex. 360" /></div>
+                <div class="field"><label for="cpT2">Effort long : durée</label><input type="text" id="cpT2" value="12:00" autocomplete="off" /></div>
+                <div class="field"><label for="cpW2">Puissance moy. (W)</label><input type="number" id="cpW2" min="50" max="1000" placeholder="ex. 290" /></div>
+              </div>
+            </div>
             <div id="bikeResult"></div>
+            <div id="cpPredictor" style="display:none;">
+              <h4 class="field-sub">Prédicteur de performance</h4>
+              <div class="athlete-form-row">
+                <div class="field"><label for="cpForT">Durée visée</label><input type="text" id="cpForT" placeholder="ex. 8:00" autocomplete="off" /><span class="field-hint" id="cpOutW" aria-live="polite"></span></div>
+                <div class="field"><label for="cpForW">Puissance visée (W)</label><input type="number" id="cpForW" min="50" max="1500" placeholder="ex. 320" /><span class="field-hint" id="cpOutT" aria-live="polite"></span></div>
+              </div>
+              <div id="cpTable"></div>
+            </div>
           </div>
         </div>
       </section>

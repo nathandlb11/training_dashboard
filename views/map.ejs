@@ -65,7 +65,24 @@
       </div>
 
       <section class="card route-section">
-        <h3 class="card-title">Générateur de parcours vélo</h3>
+        <div class="card-head">
+          <h3 class="card-title">Générateur de parcours</h3>
+          <div class="segmented" id="routeSport" role="group" aria-label="Sport">
+            <button type="button" class="active" data-value="ride" aria-pressed="true">Vélo</button>
+            <button type="button" data-value="run" aria-pressed="false">Course</button>
+            <button type="button" data-value="trail" aria-pressed="false">Trail</button>
+          </div>
+        </div>
+        <details class="route-library" id="routeLibrary">
+          <summary><span>Bibliothèque de parcours</span><span class="caption" id="libraryCount"></span></summary>
+          <div id="libraryList"><p class="caption">Chargement…</p></div>
+        </details>
+        <div class="route-start-row route-import">
+          <span class="route-label">Fichier</span>
+          <button type="button" class="btn-ghost btn-sm" id="routeImport">Importer un GPX</button>
+          <input type="file" id="routeImportFile" accept=".gpx,application/gpx+xml" hidden />
+          <span class="caption">Affiche, analyse et enregistre un parcours existant</span>
+        </div>
         <form id="routeForm" novalidate>
           <div class="route-start-row">
             <span class="route-label">Départ</span>
@@ -74,21 +91,36 @@
             <button type="button" class="btn-ghost btn-sm" id="routeLocate">Ma position</button>
             <span class="caption" id="routeStartLabel" aria-live="polite">Aucun départ choisi</span>
           </div>
+          <div class="route-start-row">
+            <span class="route-label">Passage</span>
+            <button type="button" class="btn-ghost btn-sm" id="routeAddVia">Ajouter des points sur la carte</button>
+            <button type="button" class="btn-ghost btn-sm" id="routeClearVias" style="display:none;">Tout retirer</button>
+            <span class="caption" id="routeViaLabel" aria-live="polite">Aucun point imposé (facultatif)</span>
+          </div>
 
           <div class="route-fields">
-            <div class="field"><label for="routeDuration">Durée</label>
-              <input type="text" id="routeDuration" placeholder="ex. 2h30" autocomplete="off" />
-              <span class="field-hint">2h30, ou 90 (minutes)</span></div>
-            <div class="field"><label for="routeDistance">Distance (km)</label>
-              <input type="number" id="routeDistance" min="3" max="300" step="1" placeholder="ex. 60" />
+            <div class="field route-field-wide"><label for="routeSession">Séance planifiée</label>
+              <select id="routeSession"><option value="">Aucune : parcours libre</option></select>
+              <span class="field-hint" id="routeSessionHint">Facultatif : 4 prochaines semaines</span></div>
+            <div class="field" id="routeTerrainField" style="display:none;"><label for="routeTerrain">Placer les intervalles</label>
+              <select id="routeTerrain"></select>
+              <span class="field-hint">Modifiable ensuite</span></div>
+            <div class="field" data-free><label for="routeDuration">Durée</label>
+              <input type="text" id="routeDuration" placeholder="ex. 1h30" autocomplete="off" />
+              <span class="field-hint">1h30, ou 90 (minutes)</span></div>
+            <div class="field" data-free><label for="routeDistance">Distance (km)</label>
+              <input type="number" id="routeDistance" min="2" max="300" step="1" placeholder="ex. 60" />
               <span class="field-hint">Durée ou distance, au choix</span></div>
             <div class="field"><label for="routeAscent">D+ (m)</label>
               <input type="number" id="routeAscent" min="0" max="8000" step="50" placeholder="libre" />
               <span class="field-hint">Vide : peu importe</span></div>
-            <div class="field"><label for="routePower">Puissance moy. (W)</label>
+            <div class="field" data-free data-sport="ride"><label for="routePower">Puissance moy. (W)</label>
               <input type="number" id="routePower" min="50" max="500" step="5" placeholder="ex. 170" />
               <span class="field-hint" id="routePowerHint">Sert à estimer la durée</span></div>
-            <div class="field"><label for="routeBike">Type de routes</label>
+            <div class="field" data-free data-sport="foot" style="display:none;"><label for="routeZone">Zone de travail</label>
+              <select id="routeZone"></select>
+              <span class="field-hint" id="routeZoneHint">Sert à estimer la durée</span></div>
+            <div class="field" data-sport="ride"><label for="routeBike">Type de routes</label>
               <select id="routeBike">
                 <option value="lowtraffic">Route, peu de trafic</option>
                 <option value="road">Route, plus direct</option>
@@ -107,9 +139,9 @@
 
           <div class="route-actions">
             <div class="segmented" id="routeMode" role="group" aria-label="Routes connues ou nouvelles">
-              <button type="button" data-mode="known" aria-pressed="false">Routes connues</button>
-              <button type="button" class="active" data-mode="any" aria-pressed="true">Peu importe</button>
-              <button type="button" data-mode="new" aria-pressed="false">Nouvelles routes</button>
+              <button type="button" data-value="known" aria-pressed="false">Routes connues</button>
+              <button type="button" class="active" data-value="any" aria-pressed="true">Peu importe</button>
+              <button type="button" data-value="new" aria-pressed="false">Nouvelles routes</button>
             </div>
             <button type="submit" id="routeSubmit">Générer des parcours</button>
           </div>
@@ -120,7 +152,24 @@
 
         <div id="routeResults" style="display:none;">
           <div class="route-cards" id="routeCards"></div>
+          <div id="routeWorkout" style="display:none;">
+            <div class="route-workout-head">
+              <span class="route-label">Intervalles</span>
+              <div class="segmented" id="terrainSwitch" role="group" aria-label="Terrain des intervalles"></div>
+              <button type="button" class="btn-ghost btn-sm" id="routeSaveSession" style="display:none;">Mettre à jour la séance…</button>
+            </div>
+            <p class="caption" id="routeWorkoutSummary" aria-live="polite"></p>
+          </div>
+          <div class="route-workout-head" id="routeViewRow">
+            <span class="route-label">Couleurs</span>
+            <div class="segmented" id="routeView" role="group" aria-label="Couleurs de la carte et du profil">
+              <button type="button" data-value="slope" aria-pressed="false">Pentes</button>
+              <button type="button" data-value="plain" aria-pressed="false">Tracé</button>
+            </div>
+          </div>
           <div class="route-profile"><canvas id="routeProfile" role="img" aria-label="Profil d'altitude du parcours sélectionné"></canvas></div>
+          <div id="routeRelief"></div>
+          <div id="routeIntervals"></div>
           <button type="button" class="btn-ghost btn-sm" id="routeClear">Effacer les parcours</button>
         </div>
 
@@ -129,14 +178,45 @@
           le départ et les points de passage lui sont envoyés. Vérifie le tracé avant de partir.</p>
       </section>
 
+      <!-- Nom du parcours à enregistrer -->
+      <div id="librarySave" class="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="librarySaveTitle">
+        <form class="modal-dialog" id="librarySaveForm" style="width:min(92vw, 460px);">
+          <p class="modal-title" id="librarySaveTitle">Enregistrer dans la bibliothèque</p>
+          <div class="field"><label for="librarySaveName">Nom du parcours</label>
+            <input type="text" id="librarySaveName" maxlength="120" required autocomplete="off" /></div>
+          <p class="alert alert-error" id="librarySaveError" style="display:none;"></p>
+          <div class="modal-actions">
+            <button type="button" class="btn-ghost" id="librarySaveCancel">Annuler</button>
+            <button type="submit" id="librarySaveOk">Enregistrer</button>
+          </div>
+        </form>
+      </div>
+
+      <!-- Confirmation avant modification de la séance sur Intervals.icu -->
+      <div id="routeConfirm" class="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="routeConfirmTitle">
+        <div class="modal-dialog" style="width:min(92vw, 560px);">
+          <p class="modal-title" id="routeConfirmTitle">Mettre à jour la séance sur Intervals.icu</p>
+          <p class="caption" id="routeConfirmName"></p>
+          <pre id="routeConfirmText"></pre>
+          <p class="caption">Cette description remplace celle de la séance planifiée. Les intervalles ne changent pas : seuls l'échauffement, les récupérations et le retour au calme sont ajustés.</p>
+          <div class="modal-actions">
+            <button type="button" class="btn-ghost" id="routeConfirmCancel">Annuler</button>
+            <button type="button" id="routeConfirmOk">Confirmer la mise à jour</button>
+          </div>
+        </div>
+      </div>
+
       <script>
         window.__MAP_BOOTSTRAP__ = <%- JSON.stringify({ athleteId }).replace(/</g, '\\u003c') %>;
       </script>
       <script defer src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js"></script>
       <script defer src="/vendor/format.js?v=<%= assetV %>"></script>
       <script defer src="/vendor/routeCalc.js?v=<%= assetV %>"></script>
+      <script defer src="/vendor/workoutRoute.js?v=<%= assetV %>"></script>
+      <script defer src="/vendor/routeClimbs.js?v=<%= assetV %>"></script>
       <script defer src="/js/map.js?v=<%= assetV %>"></script>
       <script defer src="/js/route-generator.js?v=<%= assetV %>"></script>
+      <script defer src="/js/route-library.js?v=<%= assetV %>"></script>
     <% } %>
   </main>
 </body>

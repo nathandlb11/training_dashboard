@@ -18,7 +18,7 @@
   let form = { run: null, ride: null }; // copie modifiée dans le formulaire
   let sport = 'run';
   let view = 'settings';
-  let fieldSport = 'run';
+  let fieldGen = 0; // records : seule la dernière demande est affichée
   let bikeTest = '20';
 
   const SPORT_LABEL = { run: 'Course à pied', ride: 'Vélo' };
@@ -50,6 +50,7 @@
       const meta = [body.name, body.restingHr ? `FC repos ${body.restingHr}` : null, body.weight ? `${round(body.weight, 1)} kg` : null].filter(Boolean);
       $('athleteMeta').textContent = meta.join(' · ');
       renderSettings();
+      renderBike(); // W/kg : dépend du poids
       updateSaveBar();
     } catch (e) {
       if (gen !== athleteGen) return;
@@ -318,23 +319,23 @@
 
   // ── Données terrain ──────────────────────────────────────────
   async function loadFieldData() {
-    const gen = athleteGen;
+    const gen = ++fieldGen;
     const body = $('fieldBody');
     body.innerHTML = '<p class="caption">Chargement…</p>';
     const qs = new URLSearchParams({
       athleteId,
-      sport: fieldSport === 'ride' ? 'Ride' : 'Run',
+      sport: sport === 'ride' ? 'Ride' : 'Run',
       period: $('fieldPeriod').value,
       gap: $('fieldGap').checked ? '1' : '0',
     });
     try {
       const res = await fetch(`/api/athlete/field-data?${qs}`);
       const data = await res.json();
-      if (gen !== athleteGen) return;
+      if (gen !== fieldGen) return;
       if (!res.ok) throw new Error(data.error || 'Erreur de chargement.');
-      body.innerHTML = fieldSport === 'ride' ? rideFieldHtml(data) : runFieldHtml(data);
+      body.innerHTML = sport === 'ride' ? rideFieldHtml(data) : runFieldHtml(data);
     } catch (e) {
-      if (gen !== athleteGen) return;
+      if (gen !== fieldGen) return;
       body.innerHTML = `<p class="alert alert-error">${escHtml(e.message)}</p>`;
     }
   }
@@ -475,30 +476,13 @@
       <div class="apply-row">${applyBtn('run', { threshold_pace: round(tSpeed, 4) }, `Appliquer l'allure seuil (${C.fmtPace(tPace)}/km)`)}</div>`;
   }
 
-  // ── Test 30 min ──────────────────────────────────────────────
-  function renderT30() {
-    const dist = Number($('t30Dist').value);
-    const hr = Number($('t30Hr').value);
-    const out = $('t30Result');
-    if (!(dist > 0) && !(hr > 0)) { out.innerHTML = ''; return; }
-    const speed = dist > 0 ? dist / 1800 : null;
-    const vdot = dist > 0 ? C.vdotFromPerformance(dist, 1800) : null;
-    const values = {};
-    if (speed) values.threshold_pace = round(speed, 4);
-    if (hr > 0) values.lthr = Math.round(hr);
-    out.innerHTML = `<div class="metric-grid">
-        ${speed ? `<div class="metric-tile"><span class="metric-label">Allure seuil</span><span class="metric-value">${paceOf(speed)}</span><span class="metric-sub">${round(speed * 3.6, 1)} km/h</span></div>` : ''}
-        ${hr > 0 ? `<div class="metric-tile"><span class="metric-label">FC seuil</span><span class="metric-value">${Math.round(hr)} bpm</span></div>` : ''}
-        ${vdot ? `<div class="metric-tile"><span class="metric-label">VDOT</span><span class="metric-value">${round(vdot, 1)}</span><span class="metric-sub">seuil Daniels ${paceOf(C.thresholdSpeedFromVdot(vdot))}</span></div>` : ''}
-      </div>
-      <div class="apply-row">${applyBtn('run', values, 'Appliquer au profil CAP')}</div>`;
-  }
-
   // ── Tests vélo ───────────────────────────────────────────────
   function renderBike() {
     const out = $('bikeResult');
     const values = {};
     let tiles = '';
+    $('cpPredictor').style.display = 'none';
+    if (bikeTest === 'cp') return renderCriticalPower();
     if (bikeTest === '20') {
       const w = Number($('b20W').value);
       const hr = Number($('b20Hr').value);
@@ -520,6 +504,59 @@
     out.innerHTML = tiles ? `<div class="metric-grid">${tiles}</div><div class="apply-row">${applyBtn('ride', values, 'Appliquer au profil vélo')}</div>` : '';
   }
 
+  const CP_ERRORS = {
+    missing: '',
+    'same-duration': 'Les deux efforts doivent avoir des durées différentes.',
+    'not-decreasing': "L'effort le plus court doit être le plus puissant : sinon, au moins un des deux n'était pas maximal.",
+    'too-steep': "L'écart entre les deux puissances est trop grand pour ce modèle : vérifie les valeurs.",
+  };
+  const isOutsideCp = (secs) => secs < C.CP_VALID_S[0] || secs > C.CP_VALID_S[1];
+  const CP_WARNING = 'hors de la plage fiable (2 à 30 min)';
+
+  /** Puissance critique et W' d'après les deux efforts, puis prédictions. */
+  function renderCriticalPower() {
+    const efforts = [1, 2].map((n) => ({ t: C.parseEffortDuration($(`cpT${n}`).value), p: Number($(`cpW${n}`).value) }));
+    const out = $('bikeResult');
+    const model = C.criticalPower(...efforts);
+    if (model.error) {
+      const unread = [1, 2].some((n) => $(`cpT${n}`).value.trim() && !efforts[n - 1].t);
+      const text = unread ? 'Durée illisible : écris par exemple 3:00 ou 3 (minutes).' : CP_ERRORS[model.error];
+      out.innerHTML = text ? `<p class="alert alert-warning">${text}</p>` : '';
+      return;
+    }
+    const weight = loaded && loaded.weight;
+    const { cp, wPrime } = model;
+    const ftp = Math.round(C.ftpFromCp(cp));
+    const notes = [];
+    if (efforts.some((e) => isOutsideCp(e.t))) notes.push('Un des efforts dure moins de 2 min ou plus de 30 min : le modèle y est peu fiable.');
+    if (wPrime < 5000 || wPrime > 35000) notes.push("W' inhabituel (5 à 35 kJ en général) : un des deux efforts n'était sans doute pas maximal.");
+    out.innerHTML = `${notes.map((n) => `<p class="alert alert-warning">${n}</p>`).join('')}
+      <div class="metric-grid">
+        <div class="metric-tile"><span class="metric-label">Puissance critique (CP)</span><span class="metric-value">${Math.round(cp)} W</span>${weight ? `<span class="metric-sub">${round(cp / weight, 2)} W/kg</span>` : ''}</div>
+        <div class="metric-tile"><span class="metric-label">W' (réserve au-dessus de CP)</span><span class="metric-value">${round(wPrime / 1000, 1)} kJ</span>${weight ? `<span class="metric-sub">${Math.round(wPrime / weight)} J/kg</span>` : ''}</div>
+        <div class="metric-tile"><span class="metric-label">FTP estimée</span><span class="metric-value">${ftp} W</span><span class="metric-sub">environ 95 % de CP</span></div>
+      </div>
+      <div class="apply-row">${applyBtn('ride', { ftp }, `Appliquer la FTP (${ftp} W)`)}</div>`;
+
+    $('cpPredictor').style.display = '';
+    const secs = C.parseEffortDuration($('cpForT').value);
+    const watts = Number($('cpForW').value);
+    const perKg = (w) => (weight ? ` (${round(w / weight, 2)} W/kg)` : '');
+    const atT = C.powerForDuration(model, secs);
+    $('cpOutW').innerHTML = !$('cpForT').value.trim() ? 'Donne la puissance maximale tenable'
+      : !secs ? 'Durée illisible (ex. 8:00 ou 8)'
+        : `<strong>${Math.round(atT)} W</strong>${perKg(atT)}${isOutsideCp(secs) ? `, ${CP_WARNING}` : ''}`;
+    const atW = C.durationForPower(model, watts);
+    $('cpOutT').innerHTML = !(watts > 0) ? 'Donne la durée maximale tenable'
+      : atW === Infinity ? 'Sous la puissance critique : pas de limite prévue par le modèle'
+        : `<strong>${C.fmtHms(atW)}</strong>${isOutsideCp(atW) ? `, ${CP_WARNING}` : ''}`;
+    const marks = [2, 3, 5, 8, 12, 20, 30];
+    $('cpTable').innerHTML = `<div class="table-scroll"><table class="zone-table"><thead><tr><th>Durée</th><th>Puissance max</th>${weight ? '<th>W/kg</th>' : ''}<th>% de CP</th></tr></thead><tbody>
+      ${marks.map((m) => { const p = C.powerForDuration(model, m * 60); return `<tr><td>${m} min</td><td><span class="val">${Math.round(p)} W</span></td>${weight ? `<td>${round(p / weight, 2)}</td>` : ''}<td>${Math.round((p / cp) * 100)} %</td></tr>`; }).join('')}
+      </tbody></table></div>
+      <p class="caption">P(t) = CP + W' / t, pour un effort régulier, frais et sans récupération. Au-delà de 30 min, la puissance réelle est plus basse que la prévision.</p>`;
+  }
+
   // ── Interface ────────────────────────────────────────────────
   function setSegmented(containerId, attr, value) {
     $(containerId).querySelectorAll('button').forEach((b) => b.classList.toggle('active', b.dataset[attr] === value));
@@ -530,8 +567,17 @@
     setSegmented('viewSwitch', 'view', v);
     $('settingsView').style.display = v === 'settings' ? '' : 'none';
     $('testsView').style.display = v === 'tests' ? '' : 'none';
-    if (v === 'tests' && !$('fieldBody').dataset.loaded) {
-      $('fieldBody').dataset.loaded = '1';
+    syncTests();
+  }
+
+  /** Tests du sport choisi ; les records ne sont chargés qu'à l'affichage (athlète ou sport changé). */
+  function syncTests() {
+    $('runTests').style.display = sport === 'run' ? '' : 'none';
+    $('rideTests').style.display = sport === 'ride' ? '' : 'none';
+    $('fieldGapWrap').style.display = sport === 'run' ? '' : 'none';
+    const key = `${athleteId}:${sport}`;
+    if (view === 'tests' && $('fieldBody').dataset.loaded !== key) {
+      $('fieldBody').dataset.loaded = key;
       loadFieldData();
     }
   }
@@ -553,6 +599,7 @@
     sport = b.dataset.sport;
     setSegmented('sportSwitch', 'sport', sport);
     renderSettings();
+    syncTests();
   });
 
   // Champs de seuil : mis à jour à la frappe (les tableaux de zones suivent).
@@ -655,14 +702,6 @@
   $('confirmOk').addEventListener('click', confirmSave);
 
   // Tests
-  $('fieldSport').addEventListener('click', (e) => {
-    const b = e.target.closest('button');
-    if (!b) return;
-    fieldSport = b.dataset.sport;
-    setSegmented('fieldSport', 'sport', fieldSport);
-    $('fieldGapWrap').style.display = fieldSport === 'run' ? '' : 'none';
-    loadFieldData();
-  });
   $('fieldPeriod').addEventListener('change', loadFieldData);
   $('fieldGap').addEventListener('change', loadFieldData);
   $('vdotFormat').addEventListener('change', () => { updateVdotInputs(); renderVdot(); });
@@ -675,8 +714,7 @@
     rep.focus();
     rep.setSelectionRange(pos, pos);
   });
-  ['t30Dist', 't30Hr'].forEach((id) => $(id).addEventListener('input', renderT30));
-  ['b20W', 'b20Hr', 'rampW'].forEach((id) => $(id).addEventListener('input', renderBike));
+  ['b20W', 'b20Hr', 'rampW', 'cpT1', 'cpW1', 'cpT2', 'cpW2', 'cpForT', 'cpForW'].forEach((id) => $(id).addEventListener('input', renderBike));
   $('bikeTestSwitch').addEventListener('click', (e) => {
     const b = e.target.closest('button');
     if (!b) return;
@@ -684,6 +722,7 @@
     setSegmented('bikeTestSwitch', 'test', bikeTest);
     $('bike20').style.display = bikeTest === '20' ? '' : 'none';
     $('bikeRamp').style.display = bikeTest === 'ramp' ? '' : 'none';
+    $('bikeCp').style.display = bikeTest === 'cp' ? '' : 'none';
     renderBike();
   });
 
@@ -699,9 +738,8 @@
       athleteId = athleteSelect.value;
       loaded = null;
       $('athleteMeta').textContent = 'Chargement des réglages…';
-      $('fieldBody').dataset.loaded = '';
       loadSettings();
-      if (view === 'tests') { $('fieldBody').dataset.loaded = '1'; loadFieldData(); }
+      syncTests();
     });
   }
 

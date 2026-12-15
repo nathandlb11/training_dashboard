@@ -1,5 +1,5 @@
 /**
- * Générateur de parcours vélo en boucle (onglet Carte) : modèle puissance / durée, tracé de boucles
+ * Générateur de parcours en boucle, vélo, course et trail (onglet Carte) : modèles d'effort, boucles
  * candidates, mesure et notation des itinéraires, export GPX.
  * Module UMD : require() côté serveur et tests, window.RouteCalc côté navigateur (/vendor/routeCalc.js).
  * Le calcul d'itinéraire lui-même (réseau routier) est fourni par l'appelant : voir `generate`.
@@ -10,32 +10,37 @@
 })(typeof self !== 'undefined' ? self : this, function () {
   'use strict';
 
-  // ── Puissance <-> durée ──────────────────────────────────────
-  // Bilan d'énergie sur la sortie entière : puissance moyenne × temps = roulement + montée + air.
-  // CLIMB_LOSS : part de l'énergie de montée perdue (le reste est récupéré en descente).
-  // Le biais propre à l'athlète (vent, relances, position) est absorbé par `timeFactor`, calé sur
-  // ses sorties avec capteur : ~3 % d'erreur moyenne sur la durée.
+  // ── Modèles d'effort ─────────────────────────────────────────
+  // Formules générales, valables pour tout athlète : seuls le poids, la puissance et l'allure seuil
+  // sont individuels. Aucun calage sur les sorties passées.
+  //
+  // Vélo : puissance × temps × rendement = roulement + montée + air (sans vent, position mains aux cocottes).
+  // CLIMB_LOSS : part de l'énergie de montée non récupérée en descente (freinage, air).
   const G = 9.81;
-  const BIKE_KG = 9;
+  const BIKE_KG = 9; // vélo + équipement
   const CLIMB_LOSS = 0.8;
-  const CDA = 0.4;
+  const CDA = 0.35;
   const HALF_RHO = 0.6;
   const EFFICIENCY = 0.97;
-  const DEFAULT_TIME_FACTOR = 0.95;
+  const DEFAULT_WEIGHT = 75;
 
+  // Types de routes : profil BRouter (et ses réglages), coefficient de roulement, vitesse max en descente.
   const BIKES = {
-    lowtraffic: { profile: 'fastbike-lowtraffic', crr: 0.005 },
-    road: { profile: 'fastbike', crr: 0.005 },
-    gravel: { profile: 'gravel', crr: 0.009 },
-    mtb: { profile: 'mtb', crr: 0.015 },
+    lowtraffic: { profile: 'fastbike-lowtraffic', crr: 0.005, maxSpeed: 14, paved: true },
+    road: { profile: 'fastbike', crr: 0.005, maxSpeed: 14, paved: true },
+    gravel: { profile: 'gravel', crr: 0.009, maxSpeed: 11 },
+    mtb: { profile: 'mtb', crr: 0.015, maxSpeed: 9 },
   };
-
+  // À pied : distance-effort = distance + coût × D+, parcourue à l'allure « à plat » de la zone.
+  const FOOT = {
+    run: { profile: 'hiking-mountain', params: { Offroad_factor: -2, SAC_scale_limit: 1, hiking_routes_preference: 0 }, paved: true },
+    trail: { profile: 'hiking-mountain', params: { Offroad_factor: 1, SAC_scale_limit: 2 }, offroad: true },
+  };
   /** Puissance moyenne (W) pour parcourir `dist` m et `ascent` m de D+ en `seconds`. */
-  function powerFor(dist, ascent, seconds, { weight = 75, crr = 0.005, timeFactor = DEFAULT_TIME_FACTOR } = {}) {
-    const t = seconds / timeFactor;
-    const v = dist / t;
+  function powerFor(dist, ascent, seconds, { weight = DEFAULT_WEIGHT, crr = 0.005 } = {}) {
+    const v = dist / seconds;
     const mg = (weight + BIKE_KG) * G;
-    return (crr * mg * dist + CLIMB_LOSS * mg * ascent + HALF_RHO * CDA * v * v * dist) / t / EFFICIENCY;
+    return (crr * mg * dist + CLIMB_LOSS * mg * ascent + HALF_RHO * CDA * v * v * dist) / seconds / EFFICIENCY;
   }
 
   /** Durée (s) à puissance moyenne donnée : inverse de powerFor, strictement monotone. */
@@ -51,14 +56,68 @@
     return hi;
   }
 
-  /** Distance (m) tenable pendant `seconds`, avec un D+ fixe ou proportionnel à la distance. */
-  function distanceFor(seconds, power, { ascent = null, ascentPerKm = 15 }, opts) {
+  /**
+   * Modèle d'effort vélo. `effort` = puissance (W).
+   *   duration(dist, ascent, effort) : durée (s) ; effortFor(dist, ascent, secs) : inverse ;
+   *   localSpeed(grade, effort) : vitesse instantanée (m/s) sur une pente, pour situer les intervalles.
+   */
+  function bikeModel({ weight, bike = 'lowtraffic', effort }) {
+    const type = BIKES[bike] || BIKES.lowtraffic;
+    const opts = { weight: weight || undefined, crr: type.crr };
+    const mg = ((weight || DEFAULT_WEIGHT) + BIKE_KG) * G;
+    return {
+      type,
+      effort,
+      ascentPerKm: 15,
+      duration: (dist, ascent, w = effort) => durationFor(dist, ascent, w, opts),
+      effortFor: (dist, ascent, secs) => powerFor(dist, ascent, secs, opts),
+      localSpeed(grade, w) {
+        let lo = 0.8;
+        let hi = type.maxSpeed;
+        for (let i = 0; i < 24; i++) {
+          const v = (lo + hi) / 2;
+          if ((mg * (type.crr + grade) + HALF_RHO * CDA * v * v) * v < w * EFFICIENCY) lo = v;
+          else hi = v;
+        }
+        return lo;
+      },
+    };
+  }
+
+  /**
+   * Coût d'un mètre de D+ (en m de plat) selon le relief du parcours (D+ en m par km) : 4,5 sur
+   * parcours courant (équation ACSM de la course, 0,9 / 0,2), puis progressif jusqu'à 10 en montagne,
+   * où l'on marche (« km-effort » : 100 m de D+ = 1 km).
+   */
+  const climbCost = (ascentPerKm) => Math.min(10, Math.max(4.5, 4.5 + (ascentPerKm - 30) * 0.1));
+  const effortDistance = (dist, ascent) => (dist > 0 ? dist + climbCost((ascent / dist) * 1000) * ascent : 0);
+
+  /** Modèle d'effort à pied. `effort` = vitesse équivalente à plat (m/s). */
+  function footModel({ sport = 'run', effort }) {
+    const type = FOOT[sport];
+    return {
+      type,
+      effort,
+      ascentPerKm: sport === 'trail' ? 35 : 12,
+      duration: (dist, ascent, v = effort) => effortDistance(dist, ascent) / v,
+      effortFor: (dist, ascent, secs) => effortDistance(dist, ascent) / secs,
+      localSpeed(grade, v) {
+        // Descente : neutre jusqu'à 15 %, puis ralentie (freinage, technicité).
+        const g = Math.max(-0.4, Math.min(0.45, grade));
+        // Montée : sur une boucle, une pente g donne environ g / 2 de D+ par m.
+        return v / (g >= 0 ? 1 + climbCost(g * 500) * g : 1 + 4 * Math.max(0, -g - 0.15));
+      },
+    };
+  }
+
+  /** Distance (m) couverte en `seconds`, avec un D+ fixe ou proportionnel à la distance. */
+  function distanceFor(model, seconds, ascent = null) {
     let lo = 0;
     let hi = 500000;
     for (let i = 0; i < 50; i++) {
       const mid = (lo + hi) / 2;
-      const up = ascent != null ? ascent : (mid / 1000) * ascentPerKm;
-      if (durationFor(mid, up, power, opts) < seconds) lo = mid;
+      const up = ascent != null ? ascent : (mid / 1000) * model.ascentPerKm;
+      if (model.duration(mid, up) < seconds) lo = mid;
       else hi = mid;
     }
     return lo;
@@ -70,18 +129,6 @@
     const m = s.length >> 1;
     return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
   };
-
-  /** Cale le modèle sur des sorties { dist, ascent, time, power, np, weight }. */
-  function calibrate(rides) {
-    const ok = rides.filter((r) => r.power > 60 && r.dist > 15000 && r.time > 1800);
-    const factor = median(ok.map((r) => r.time / durationFor(r.dist, r.ascent || 0, r.power, { weight: r.weight || undefined, timeFactor: 1 })));
-    return {
-      rides: ok.length,
-      timeFactor: ok.length >= 3 ? Math.min(1.4, Math.max(0.7, factor)) : DEFAULT_TIME_FACTOR,
-      power: ok.length ? Math.round(median(ok.map((r) => r.power))) : null,
-      npRatio: median(ok.filter((r) => r.np > 0).map((r) => r.np / r.power)) || 1.12,
-    };
-  }
 
   // ── Géométrie ────────────────────────────────────────────────
   const M_PER_DEG = 111320;
@@ -174,13 +221,45 @@
     return [start, ...points, start];
   }
 
-  /** Retire les allers-retours : impasses où le point de passage oblige à revenir sur ses pas. */
-  function removeSpurs(coords) {
+  /**
+   * Boucle passant par les points demandés (`vias`, dans l'ordre). Pour atteindre la distance visée,
+   * l'étape `shape.leg` est déportée de `offset` m sur le côté `shape.side`.
+   */
+  function viaWaypoints(start, vias, offset, shape, mode, known) {
+    const anchors = [start, ...vias, start];
+    if (!(offset > 0)) return anchors;
+    const a = anchors[shape.leg];
+    const b = anchors[shape.leg + 1];
+    const along = (Math.atan2((b[0] - a[0]) * Math.cos(rad(a[1])), b[1] - a[1]) * 180) / Math.PI;
+    const width = Math.max(metres(a, b) / 2, offset * 0.8);
+    const mid = project([(a[0] + b[0]) / 2, (a[1] + b[1]) / 2], along + 90 * shape.side, offset);
+    const extra = [-0.5, 0.5].map((t) => {
+      const p = project(mid, along, width * (t + (shape.skew || 0)));
+      return (mode === 'known' && known && known.best(p, offset * 0.5)) || p;
+    });
+    return [...anchors.slice(0, shape.leg + 1), ...extra, ...anchors.slice(shape.leg + 1)];
+  }
+
+  /**
+   * Retire les allers-retours : impasses où un point de passage calculé oblige à revenir sur ses pas.
+   * `keep` : points demandés par l'utilisateur, conservés même au bout d'une impasse (un sommet).
+   */
+  function removeSpurs(coords, keep = []) {
     const same = (a, b) => a[0] === b[0] && a[1] === b[1];
+    const tips = new Set(keep.map((k) => {
+      let best = null;
+      let min = Infinity;
+      for (const c of coords) {
+        const d = metres(k, c);
+        if (d < min) { min = d; best = c; }
+      }
+      return best && `${best[0]},${best[1]}`;
+    }));
     const out = [];
     for (const p of coords) {
       if (out.length && same(out[out.length - 1], p)) continue;
-      if (out.length > 1 && same(out[out.length - 2], p)) out.pop();
+      const tip = out[out.length - 1];
+      if (out.length > 1 && same(out[out.length - 2], p) && !tips.has(`${tip[0]},${tip[1]}`)) out.pop();
       else out.push(p);
     }
     return out;
@@ -258,27 +337,73 @@
   // ── Génération ───────────────────────────────────────────────
   const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
   const ROAD_FACTOR = 7.6; // longueur par la route / rayon de la boucle (valeur de départ, corrigée ensuite)
+  const DETOUR_FACTOR = 2.7; // longueur ajoutée par la route / déport d'un détour
   const CONCURRENCY = 2; // BRouter est un service public gratuit : on reste léger
 
   /**
+   * Suites de 3 ou 4 points, pris sur les itinéraires déjà explorés (donc d'altitude connue), dont le
+   * dénivelé cumulé et la longueur estimés approchent les cibles. Renvoie les 4 meilleures suites.
+   */
+  function reliefLoops(start, results, size, ascent, random) {
+    const samples = [];
+    for (const r of results) {
+      let since = Infinity;
+      for (let i = 1; i < r.coords.length; i++) {
+        since += metres(r.coords[i - 1], r.coords[i]);
+        if (since < size / 60 || !Number.isFinite(r.coords[i][2])) continue;
+        since = 0;
+        if (metres(start, r.coords[i]) < size * 0.35) samples.push(r.coords[i]);
+      }
+    }
+    if (samples.length < 4) return [];
+    // Rapports constatés : longueur par la route / vol d'oiseau, et D+ réel / D+ entre points repères
+    const ROUTE = 1.35;
+    const UNDULATION = 1.2;
+    const base = [...start, results[0].coords[0][2] || 0];
+    const tries = [];
+    for (let t = 0; t < 6000; t++) {
+      const pts = Array.from({ length: 3 + (t % 2) }, () => samples[Math.floor(random() * samples.length)]);
+      const path = [base, ...pts, base];
+      let length = 0;
+      let up = 0;
+      let shortest = Infinity;
+      for (let i = 1; i < path.length; i++) {
+        const d = metres(path[i - 1], path[i]);
+        shortest = Math.min(shortest, d);
+        length += d;
+        up += Math.max(0, path[i][2] - path[i - 1][2]);
+      }
+      if (shortest < size * 0.06) continue;
+      tries.push({ pts, cost: Math.abs((length * ROUTE) / size - 1) + Math.abs((up * UNDULATION) / ascent - 1) });
+    }
+    tries.sort((a, b) => a.cost - b.cost);
+    const picked = [];
+    for (const { pts } of tries) {
+      if (picked.every((q) => pts.filter((p) => q.some((x) => metres(p, x) < size * 0.04)).length < 2)) picked.push(pts);
+      if (picked.length === 4) break;
+    }
+    return picked.map((pts) => pts.map((p) => [p[0], p[1]]));
+  }
+
+  /**
    * Cherche des boucles au départ de `start` ([lng, lat]).
-   * request : { distance?, duration?, ascent?, power?, mode: 'known'|'any'|'new', bike, bearing? }
-   *   (m, s, m, W). Distance + durée ensemble : la distance dimensionne, la puissance s'en déduit.
-   * ctx : { route(points, profile) -> { coords, messages }, known, rider: { weight, timeFactor },
+   * request : { distance?, duration?, ascent?, mode: 'known'|'any'|'new', bearing?, vias? } (m, s, m).
+   *   Distance + durée ensemble : la distance dimensionne, l'effort nécessaire s'en déduit.
+   * ctx : { route(points, type) -> { coords, messages }, model (bikeModel / footModel), known,
+   *         extraScore(coords, mesures) (ex. qualité du placement des intervalles),
    *         onProgress(done, total), random }
    * Renvoie au plus 3 parcours distincts, du meilleur au moins bon.
    */
   async function generate(start, request, ctx) {
     const { distance, duration, ascent, mode = 'any', bearing = null } = request;
+    const { model } = ctx;
+    const vias = request.vias || [];
     if (!(distance > 0) && !(duration > 0)) throw new Error('Indique au moins une distance ou une durée.');
-    const bike = BIKES[request.bike] || BIKES.lowtraffic;
-    const opts = { weight: ctx.rider.weight || undefined, timeFactor: ctx.rider.timeFactor, crr: bike.crr };
-    const power = request.power;
     const byTime = !(distance > 0);
-    if (byTime && !(power > 0)) throw new Error('Indique une puissance moyenne pour viser une durée.');
+    if (byTime && !(model.effort > 0)) throw new Error("Indique une intensité pour viser une durée.");
     const random = ctx.random || Math.random;
-    const size = byTime ? distanceFor(duration, power, { ascent: ascent > 0 ? ascent : null }, opts) : distance;
-    if (size < 3000) throw new Error('Parcours trop court : vise au moins 3 km.');
+    const size = byTime ? distanceFor(model, duration, ascent > 0 ? ascent : null) : distance;
+    if (size < 1500) throw new Error('Parcours trop court : vise au moins 1,5 km.');
     if (size > 300000) throw new Error('Parcours trop long : vise moins de 300 km.');
 
     const results = [];
@@ -291,27 +416,36 @@
     const sizeError = (m) => (byTime ? m.duration / duration - 1 : m.dist / distance - 1);
 
     function score(m) {
-      let s = Math.abs(sizeError(m)) * 3 + m.repeated * 1.5;
+      // La durée ou la distance prime : au-delà de 8 % d'écart, la pénalité triple.
+      const gap = Math.abs(sizeError(m));
+      let s = gap * 3 + Math.max(0, gap - 0.08) * 6 + m.repeated * 1.5 + (m.extra || 0);
       if (ascent > 0) s += Math.min(1.5, Math.abs(m.ascent / ascent - 1)) * 1.5;
       if (mode === 'known' && m.known != null) s += (1 - m.known) * 1.6;
       if (mode === 'new' && m.known != null) s += m.known * 1.6;
-      if ((request.bike === 'road' || request.bike === 'lowtraffic') && m.unpaved) s += m.unpaved * 2;
+      if (model.type.paved && m.unpaved) s += m.unpaved * 2;
+      if (model.type.offroad && m.unpaved != null) s += (1 - m.unpaved) * 0.8;
       return s;
     }
 
     async function evaluate({ shape, radius }) {
       try {
-        const points = loopWaypoints(start, radius, shape, mode, ctx.known);
-        const { coords: raw, messages } = await ctx.route(points, bike.profile);
-        const coords = removeSpurs(raw);
+        const points = shape.points
+          ? [start, ...shape.points.map((p) => [start[0] + (p[0] - start[0]) * radius, start[1] + (p[1] - start[1]) * radius]), start]
+          : vias.length
+          ? viaWaypoints(start, vias, radius, shape, mode, ctx.known)
+          : loopWaypoints(start, radius, shape, mode, ctx.known);
+        const { coords: raw, messages } = await ctx.route(points, model.type);
+        const coords = removeSpurs(raw, vias);
         const m = measure(coords, ctx.known);
-        if (m.dist < size * 0.2) return;
-        m.duration = power > 0 ? durationFor(m.dist, m.ascent, power, opts) : null;
+        if (m.dist < size * 0.2 && !vias.length) return;
+        m.effort = model.effort || null;
+        m.duration = m.effort ? model.duration(m.dist, m.ascent) : null;
         if (!byTime && duration > 0) {
           m.duration = duration;
-          m.power = powerFor(m.dist, m.ascent, duration, opts);
-        } else m.power = power || null;
+          m.effort = model.effortFor(m.dist, m.ascent, duration);
+        }
         m.unpaved = unpavedShare(messages);
+        if (ctx.extraScore) m.extra = ctx.extraScore(coords, m);
         results.push({ ...m, coords, shape, radius, score: score(m) });
       } catch (e) {
         if (e.name === 'AbortError') throw e;
@@ -345,47 +479,74 @@
         return { shape: r.shape, radius: under.radius + (over.radius - under.radius) * clamp(t, 0.15, 0.85) };
       }
       const k = clamp(1 / (1 + sizeError(r)), 0.5, 1.8);
-      let radius = r.radius * k;
-      for (let i = 0; i < 3 && tries.some((x) => Math.abs(x.radius / radius - 1) < 0.02); i++) radius *= k;
+      // Avec des points imposés, seul le détour s'ajuste : correction additive et non proportionnelle.
+      const next = (radius) => (vias.length ? Math.max(radius * 0.3, radius + (r.dist * (k - 1)) / DETOUR_FACTOR) : radius * k);
+      let radius = next(r.radius);
+      for (let i = 0; i < 3 && tries.some((x) => Math.abs(x.radius / radius - 1) < 0.02); i++) radius = next(radius);
       return { shape: r.shape, radius };
     }
-    /** Meilleur résultat de chaque direction. */
+    /** Meilleur résultat de chaque forme. */
     const bestByShape = () => {
       const seen = new Set();
       return results.filter((r) => !seen.has(r.shape) && seen.add(r.shape));
     };
 
-    // 1. Exploration : plusieurs directions (tout autour, ou autour de la direction demandée).
-    const offset = random() * 60;
-    const bearings = bearing == null ? [0, 60, 120, 180, 240, 300].map((b) => b + offset) : [-40, -20, 0, 20, 40].map((b) => b + bearing);
-    const radius = size / ROAD_FACTOR;
-    await run(bearings.map((b) => ({ radius, shape: { bearing: b, clockwise: random() < 0.5 } })));
-    if (!results.length) throw lastError || new Error('Aucun itinéraire trouvé depuis ce départ.');
+    // 1. Exploration : plusieurs directions, ou plusieurs détours si des points sont imposés.
+    if (vias.length) {
+      await run([{ radius: 0, shape: {} }]);
+      if (!results.length) throw lastError || new Error('Aucun itinéraire trouvé par ces points de passage.');
+      const base = results[0];
+      if (sizeError(base) > -0.05) return [base]; // les points imposés suffisent (ou dépassent la cible)
+      results.length = 0;
+      const missing = base.dist * (1 / (1 + sizeError(base)) - 1);
+      const anchors = [start, ...vias, start];
+      const legs = anchors.slice(1).map((p, i) => ({ leg: i, length: metres(anchors[i], p) })).sort((a, b) => b.length - a.length).slice(0, 3);
+      await run(legs.flatMap(({ leg }) => [1, -1].map((side) => ({ radius: Math.max(200, missing / DETOUR_FACTOR), shape: { leg, side } }))));
+      if (!results.length) return [base];
+    } else {
+      const offset = random() * 60;
+      const bearings = bearing == null ? [0, 60, 120, 180, 240, 300].map((b) => b + offset) : [-40, -20, 0, 20, 40].map((b) => b + bearing);
+      await run(bearings.map((b) => ({ radius: size / ROAD_FACTOR, shape: { bearing: b, clockwise: random() < 0.5 } })));
+      if (!results.length) throw lastError || new Error('Aucun itinéraire trouvé depuis ce départ.');
+    }
 
     // 2. Mise à la bonne taille. Le D+ au km dépend surtout de la direction : on garde les meilleures.
     const potential = (r) => {
-      const k = size / r.dist;
+      const k = 1 / (1 + sizeError(r));
       return score({ ...r, dist: r.dist * k, ascent: r.ascent * k, duration: byTime ? duration : r.duration });
     };
     const explored = bestByShape().sort((a, b) => potential(a) - potential(b));
-    await run(explored.slice(0, 4).map(resized));
+    await run(explored.slice(0, 3).map(resized));
 
-    // 3. Variantes autour des deux meilleures (angle, forme), utiles surtout pour approcher le D+.
-    const top = bestByShape().slice(0, 2);
-    await run(top.flatMap((r) => [-1, 1].map((side) => ({
-      radius: resized(r).radius,
-      shape: { bearing: r.shape.bearing + side * (12 + random() * 10), clockwise: r.shape.clockwise, stretch: 0.85 + random() * 0.3 },
-    }))));
+    // 3. Variantes. D+ encore loin de la cible : boucles reliant des points hauts et bas repérés pendant
+    //    l'exploration ; sinon, variations d'angle et de forme autour des deux meilleures.
+    const best = bestByShape()[0];
+    const relief = ascent > 0 && !vias.length && Math.abs(best.ascent / ascent - 1) > 0.1
+      ? reliefLoops(start, results, size, ascent, random)
+      : [];
+    if (relief.length) {
+      const before = new Set(results);
+      await run(relief.map((points) => ({ radius: 1, shape: { points } })));
+      const fresh = results.filter((r) => !before.has(r)).sort((x, y) => potential(x) - potential(y));
+      await run(fresh.slice(0, 2).map(resized));
+    } else {
+      const variant = (shape, side) => (vias.length
+        ? { ...shape, skew: side * (0.2 + random() * 0.2) }
+        : { bearing: shape.bearing + side * (12 + random() * 10), clockwise: shape.clockwise, stretch: 0.85 + random() * 0.3 });
+      const top = bestByShape().slice(0, 2);
+      await run(top.flatMap((r) => [-1, 1].map((side) => ({ radius: resized(r).radius, shape: variant(r.shape, side) }))));
+    }
 
     // 4. Dernières corrections de taille des meilleures encore à plus de 4 % de la cible.
-    for (const n of [4, 3]) await run(bestByShape().slice(0, n).filter((r) => Math.abs(sizeError(r)) > 0.04).map(resized));
+    for (const n of [3, 2]) await run(bestByShape().slice(0, n).filter((r) => Math.abs(sizeError(r)) > 0.04).map(resized));
 
-    // Trois propositions réellement différentes : moins de 60 % de tracé commun.
+    // Trois propositions réellement différentes (les points imposés créent forcément du tracé commun).
+    const maxShared = vias.length ? 0.85 : 0.6;
     const picked = [];
     for (const r of bestByShape()) {
       const grid = new KnownRoads(start[1]);
       grid.add([r.coords]);
-      if (picked.every((p) => measure(p.coords, grid).known < 0.6)) picked.push(r);
+      if (picked.every((p) => measure(p.coords, grid).known < maxShared)) picked.push(r);
       if (picked.length === 3) break;
     }
     return picked;
@@ -394,7 +555,8 @@
   // ── Export ───────────────────────────────────────────────────
   const xml = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' }[c]));
 
-  function toGpx(name, coords) {
+  /** `marks` : repères facultatifs [{ at: [lng, lat], name }] (débuts et fins d'intervalles). */
+  function toGpx(name, coords, { type = 'cycling', marks = [] } = {}) {
     const pts = coords
       .map(([lng, lat, ele]) => `      <trkpt lat="${lat.toFixed(6)}" lon="${lng.toFixed(6)}">${Number.isFinite(ele) ? `<ele>${ele.toFixed(1)}</ele>` : ''}</trkpt>`)
       .join('\n');
@@ -403,10 +565,10 @@
   <metadata>
     <name>${xml(name)}</name>
     <copyright author="OpenStreetMap contributors"><license>https://www.openstreetmap.org/copyright</license></copyright>
-  </metadata>
+  </metadata>${marks.map((m) => `\n  <wpt lat="${m.at[1].toFixed(6)}" lon="${m.at[0].toFixed(6)}"><name>${xml(m.name)}</name></wpt>`).join('')}
   <trk>
     <name>${xml(name)}</name>
-    <type>cycling</type>
+    <type>${type}</type>
     <trkseg>
 ${pts}
     </trkseg>
@@ -415,5 +577,5 @@ ${pts}
 `;
   }
 
-  return { BIKES, KnownRoads, powerFor, durationFor, distanceFor, calibrate, loopWaypoints, removeSpurs, ascentOf, measure, unpavedShare, generate, toGpx, metres, median };
+  return { BIKES, FOOT, KnownRoads, powerFor, durationFor, distanceFor, bikeModel, footModel, climbCost, loopWaypoints, viaWaypoints, removeSpurs, ascentOf, measure, unpavedShare, generate, toGpx, metres, median };
 });

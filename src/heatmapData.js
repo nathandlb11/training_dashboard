@@ -6,8 +6,7 @@
  * Une trace coûte un appel Intervals.icu. Elle est donc simplifiée, encodée (format « polyline »,
  * ~2 Ko par sortie) et conservée dans le cache persistant de zoneCache.js (fichier + Redis).
  */
-const { fetchGpsActivities, fetchActivityTrack, fetchAthleteProfile, fetchIntervalsEvents } = require('./intervalsApi');
-const { calibrate } = require('./routeCalc');
+const { fetchGpsActivities, fetchActivityTrack } = require('./intervalsApi');
 const zoneCache = require('./zoneCache');
 
 // Les sorties virtuelles (home trainer) sont absentes : leurs coordonnées sont celles d'un parcours fictif.
@@ -147,32 +146,7 @@ async function getHeatmapTracks(apiKey, ids) {
   return { tracks, failed };
 }
 
-/**
- * Profil pour le générateur de parcours : poids, FTP, et modèle puissance / durée calé sur les
- * sorties route des 12 derniers mois avec capteur de puissance.
- */
-async function getRideProfile(apiKey, athleteId) {
-  const day = (offset) => new Date(Date.now() + offset * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
-  const [profile, activities] = await Promise.all([
-    fetchAthleteProfile(apiKey, athleteId),
-    fetchIntervalsEvents(apiKey, day(-365), day(1), athleteId),
-  ]);
-  const rides = (Array.isArray(activities) ? activities : [])
-    .filter((a) => a && a.type === 'Ride' && !a.trainer && a.device_watts)
-    .map((a) => ({
-      dist: a.distance, ascent: a.total_elevation_gain, time: a.moving_time,
-      power: a.icu_average_watts, np: a.icu_weighted_avg_watts, weight: a.icu_weight,
-    }));
-  const settings = ((profile && profile.sportSettings) || []).find((s) => (s.types || []).includes('Ride'));
-  return {
-    weight: (profile && profile.icu_weight) || null,
-    ftp: (settings && settings.ftp) || null,
-    ...calibrate(rides),
-  };
-}
-
 module.exports = {
-  getRideProfile,
   getHeatmapActivities,
   getHeatmapTracks,
   simplify,
