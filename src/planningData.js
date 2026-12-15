@@ -114,6 +114,7 @@ async function getPlannedCalendar(apiKey, athleteId, start, end) {
       realRpe: real ? real.icu_rpe : null,
       realMovingTime: real ? real.moving_time : null,
       realDistanceM: real ? real.distance : null,
+      realType: real ? real.type || null : null, // sport réellement pratiqué (peut différer du prévu)
       realElevationM: real ? real.total_elevation_gain : null,
       realAvgSpeedMs: real && Number.isFinite(real.average_speed) ? real.average_speed : null,
       realAvgWatts: real && Number.isFinite(real.icu_average_watts) ? Math.round(real.icu_average_watts) : null,

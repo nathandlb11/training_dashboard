@@ -40,7 +40,7 @@
                   <div class="chart-wrap" style="height:240px;"><canvas id="pmc_chart"></canvas></div>
                   <div class="chart-wrap" style="height:240px;"><canvas id="zone_chart"></canvas></div>
                 </div>
-                <p class="caption" style="margin:6px 0 0;">Travail par zone : réalisé (plein) + séances planifiées, envoyées ou en attente (clair). Pastille de l'infobulle = qualité pondérée (grise ×0,5, sub-seuil ×1, VO2 ×2) : verte si 15–25 % du temps et ≤ +5 pt vs moy. 4 sem.</p>
+                <p class="caption" style="margin:6px 0 0;">Travail par zone : réalisé (plein) + séances planifiées, envoyées ou en attente (clair). Pastille de l'infobulle = qualité pondérée (sub-seuil ×1, VO2 ×2) : verte si 15–25 % du temps et ≤ +5 pt vs moy. 4 sem.</p>
                 <p id="cycleSummary" class="caption" style="margin:8px 0 0;"></p>
               </div>
             </div>
@@ -99,7 +99,6 @@
       </div>
       <div id="editZoneBlock"></div>
       <p id="editComputedInfo" class="caption" style="margin:4px 0 6px;font-weight:600;"></p>
-      <p id="editRealNotice" class="caption" style="display:none;margin:-4px 0 6px;">Cette séance est déjà sur Intervals.icu : la modification sera mise en attente et ne sera envoyée qu'après confirmation.</p>
       <div class="modal-actions">
         <button class="btn-ghost" id="editCancel">Annuler</button>
         <button id="editSave">Enregistrer</button>
@@ -164,7 +163,7 @@
       historyEnd
     }) %>;
   </script>
-  <script src="/vendor/format.js"></script>
-  <script src="/js/planning.js?v=<%= Date.now() %>"></script>
+  <script defer src="/vendor/format.js?v=<%= assetV %>"></script>
+  <script defer src="/js/planning.js?v=<%= assetV %>"></script>
 </body>
 </html>

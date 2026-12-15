@@ -70,6 +70,9 @@
   // Graphique "Travail par zone" : minutes réalisées par zone et par semaine (serveur) et zones des
   // séances décrites en texte (en attente / modifiées), classées par le serveur et mises en cache.
   let zoneHistory = null; // { semaine: [EF, grise, sub-seuil, VO2] }
+  let zoneHistoryBySport = {}; // { semaine: { Run: [4], Ride: [4] } } (réalisé, pour les bandeaux de semaine)
+  let zoneHistoryFrom = null; // 1re semaine couverte par zoneHistoryBySport
+  let zoneHistoryExtending = false;
   const zoneTextCache = new Map(); // `${athleteId}|${type}|${description}` -> { sport, minutes } | null
   const zoneTextInFlight = new Set(); // clés à envoyer au prochain lot
   const zoneTextSending = new Set(); // clés déjà parties dans un lot dont la réponse n'est pas revenue
@@ -155,7 +158,6 @@
     editDescription: $('editDescription'),
     editZoneBlock: $('editZoneBlock'),
     editComputedInfo: $('editComputedInfo'),
-    editRealNotice: $('editRealNotice'),
     editSave: $('editSave'),
     editCancel: $('editCancel'),
     aiPlanModal: $('aiPlanModal'),
@@ -355,7 +357,7 @@
     return `<div class="mcal-week-actions cycle-week-header" data-week="${week}">
       <div>
         <strong>Semaine du ${fmtDateFR(week)}${isCurrent ? ' (en cours)' : ''}</strong>
-        <span class="caption">${Math.round(metrics.weeklyLoad)} Foster · ACWR ${acwrText}</span>
+        <span class="caption">${Math.round(metrics.weeklyLoad)} Foster · ACWR ${acwrText}${weekSportText(week)}</span>
       </div>
     </div>`;
   }
@@ -377,11 +379,35 @@
       if (weekEnd >= todayStr) {
         html += `<div class="mcal-week-block">${weekActionsHtml(monIso)}<div class="mcal-week">${daysHtml}</div></div>`;
       } else {
-        html += `<div class="mcal-week">${daysHtml}</div>`;
+        // Semaine passée : bandeau d'information seul (charge réelle, heures et qualité par sport).
+        html += `<div class="mcal-week-block"><div class="mcal-week-actions mcal-week-past"><div><strong>Semaine du ${fmtDateFR(monIso)}</strong>
+          <span class="caption">${Math.round(pastWeekFoster(monIso))} Foster${weekSportText(monIso)}</span></div></div><div class="mcal-week">${daysHtml}</div></div>`;
       }
     }
 
     el.monthGrid.innerHTML = html;
+    if (zoneHistoryFrom && weeks[0] < zoneHistoryFrom) extendZoneHistory(weeks[0]);
+  }
+
+  /** Charge l'historique de zones réalisées par sport des semaines plus anciennes affichées dans le calendrier. */
+  async function extendZoneHistory(fromWeek) {
+    if (zoneHistoryExtending) return;
+    zoneHistoryExtending = true;
+    const gen = athleteGen;
+    const until = addDaysIso(zoneHistoryFrom, -1);
+    try {
+      const qs = new URLSearchParams({ athleteId, start: fromWeek, end: until });
+      const res = await fetch(`/api/planning/zone-history?${qs.toString()}`);
+      const body = await res.json();
+      if (gen !== athleteGen || !res.ok) return;
+      zoneHistoryBySport = { ...(body.byWeekSport || {}), ...zoneHistoryBySport };
+      zoneHistoryFrom = fromWeek;
+    } catch (_) {
+      return;
+    } finally {
+      if (gen === athleteGen) zoneHistoryExtending = false;
+    }
+    renderMonthCalendar();
   }
 
   /** Charge Foster = RPE × durée, comme pour les séances en attente. Pour les séances "hors plan"
@@ -629,6 +655,10 @@
   // partir de l'allure seuil (CAP) ou de la FTP (vélo) de l'athlète.
   const zoneSportSupported = (type) => ['Run', 'Ride'].includes(SPORT_TYPE_MAP[type] || type);
   const fmtZoneMin = (m) => (m >= 60 ? fmtMinutes(m) : `${Math.round(m)}min`);
+  /** Distance estimée d'une étape / d'une zone (CAP, d'après l'allure visée). */
+  const fmtEstKm = (km) => `~${km >= 10 ? km.toFixed(1) : km.toFixed(2)} km`;
+  /** Infobulle d'une étape planifiée : zone · durée · cible d'allure demandée · distance estimée. */
+  const stepTitle = (st, name) => [st.label, name, fmtZoneMin(st.min), st.target, st.km > 0 ? fmtEstKm(st.km) : null].filter(Boolean).join(' · ');
 
   /** Barre 100 % empilée des minutes par zone. */
   function zoneStackHtml(minutes) {
@@ -646,7 +676,7 @@
     const total = steps.reduce((a, st) => a + st.min, 0);
     if (!(total > 0)) return '';
     return `<div class="zone-profile">${steps
-      .map((st) => `<span style="flex:${st.min};height:${40 + st.zone * 20}%;background:${ZONE_COLORS[st.zone]}" title="${ZONE_NAMES[st.zone]} · ${fmtZoneMin(st.min)}"></span>`)
+      .map((st) => `<span style="flex:${st.min};height:${40 + st.zone * 20}%;background:${ZONE_COLORS[st.zone]}" title="${escHtml(stepTitle(st, ZONE_NAMES[st.zone]))}"></span>`)
       .join('')}</div>`;
   }
 
@@ -663,7 +693,7 @@
       .map((st) => {
         const color = st.zone != null ? ZONE_COLORS[st.zone] : 'var(--border)';
         const name = st.zone != null ? ZONE_NAMES[st.zone] : 'Sans zone';
-        return `<span style="flex:${st.min};height:${st.zone != null ? 40 + st.zone * 20 : 25}%;background:${color}" title="${escHtml(st.label ? st.label + ' · ' : '')}${name} · ${fmtZoneMin(st.min)}"></span>`;
+        return `<span style="flex:${st.min};height:${st.zone != null ? 40 + st.zone * 20 : 25}%;background:${color}" title="${escHtml(stepTitle(st, name))}"></span>`;
       })
       .join('');
     return `<div class="zone-timeline"><div class="zone-timeline-inner" style="width:${Math.min(100, (total / scaleMin) * 100)}%">${segs}</div></div>`;
@@ -674,7 +704,7 @@
    * `realizedSteps` ([{ zone, min }]) : déroulé de la séance (étapes prévues, intervalles réalisés),
    * affiché à la place de la barre empilée correspondante quand il est connu.
    */
-  function zoneBlockHtml({ planned, realized, steps, realizedSteps, ref, bounds, sport, note }) {
+  function zoneBlockHtml({ planned, realized, steps, realizedSteps, bounds, targetBounds, km }) {
     const both = planned && realized;
     const totalOf = (arr) => (arr ? arr.reduce((a, b) => a + b, 0) : 0);
     const main = realized || planned;
@@ -688,30 +718,40 @@
       ? `<div class="zone-stack-row"><span class="zone-stack-label">${label}</span>${zoneTimelineHtml(st, scale)}<span class="zone-stack-total">${fmtZoneMin(stepsTotal(st))}</span></div>`
       : stackRow(label, arr));
 
-    const headers = both ? ['Zone', 'Bornes', 'Prévu', 'Réalisé', 'Écart'] : ['Zone', 'Bornes', 'Durée', '%'];
+    // Distance estimée (CAP planifiée) : seulement dans le tableau d'une séance à venir.
+    const withKm = !both && planned && Array.isArray(km) && km.some((k) => k > 0);
+    const headers = both ? ['Zone', 'Bornes', 'Prévu', 'Réalisé', 'Écart'] : ['Zone', 'Bornes', 'Durée', '%', ...(withKm ? ['Distance'] : [])];
+    // Bornes : celles demandées par la séance quand une allure précise est visée (la ligne garde la
+    // couleur de la zone où tombe le milieu de la cible), sinon celles de la zone.
+    const boundsCell = (i) => {
+      const target = targetBounds && targetBounds[i];
+      if (target) return `<span title="${escHtml(`Allure demandée${bounds && bounds[i] ? ` (zone : ${bounds[i]})` : ''}`)}">${escHtml(target)}</span>`;
+      return bounds && bounds[i] ? `<span class="caption">${escHtml(bounds[i])}</span>` : '–';
+    };
     const rows = ZONE_NAMES.map((name, i) => {
       const cells = [
         `<span class="zone-dot" style="background:${ZONE_COLORS[i]}"></span>${name}`,
-        bounds && bounds[i] ? `<span class="caption">${escHtml(bounds[i])}</span>` : '–',
+        boundsCell(i),
       ];
       if (both) {
         const diff = Math.round(realized[i] - planned[i]);
         cells.push(fmtZoneMin(planned[i]), fmtZoneMin(realized[i]), diff === 0 ? '=' : `${diff > 0 ? '+' : '−'}${fmtZoneMin(Math.abs(diff))}`);
       } else {
         cells.push(fmtZoneMin(main[i]), mainTotal > 0 ? `${Math.round((main[i] / mainTotal) * 100)} %` : '–');
+        if (withKm) cells.push(km[i] > 0 ? fmtEstKm(km[i]) : '–');
       }
       const empty = both ? planned[i] < 0.5 && realized[i] < 0.5 : main[i] < 0.5;
       return `<tr${empty ? ' class="zone-row-empty"' : ''}>${cells.map((c) => `<td>${c}</td>`).join('')}</tr>`;
     }).join('');
 
-    const meta = [sport, ref].filter(Boolean).map(escHtml).join(' · ');
+    const totalKm = withKm ? km.reduce((a, b) => a + b, 0) : 0;
+    const meta = totalKm > 0 ? `${fmtEstKm(totalKm)} estimés` : '';
     return `<div class="zone-block">
       <div class="zone-block-head"><h4>Temps par zone</h4>${meta ? `<span class="caption">${meta}</span>` : ''}</div>
       ${hasTimelines
         ? `${planned ? timelineRow('Prévu', steps, planned) : ''}${timelineRow('Réalisé', realizedSteps, realized)}`
         : `${steps && steps.length ? zoneProfileHtml(steps) : ''}${planned ? stackRow('Prévu', planned) : ''}${realized ? stackRow('Réalisé', realized) : ''}`}
       <table class="zone-table"><thead><tr>${headers.map((h) => `<th>${h}</th>`).join('')}</tr></thead><tbody>${rows}</tbody></table>
-      ${note ? `<p class="caption" style="margin:4px 0 0;">${note}</p>` : ''}
     </div>`;
   }
 
@@ -739,22 +779,18 @@
     if (!el.editZoneBlock) return;
     const z = editZonesData();
     if (z === undefined) {
-      if (!el.editZoneBlock.innerHTML) el.editZoneBlock.innerHTML = '<p class="caption">Calcul des zones…</p>';
-      return;
+      return; // calcul en cours : le bloc apparaît dès que les zones arrivent
     }
     if (!z) {
-      el.editZoneBlock.innerHTML = zoneSportSupported(editingType)
-        ? '<p class="caption">Aucune étape reconnue dans la description.</p>'
-        : '<p class="caption">Répartition par zone disponible pour la course à pied et le vélo.</p>';
+      el.editZoneBlock.innerHTML = '';
       return;
     }
     el.editZoneBlock.innerHTML = zoneBlockHtml({
       planned: z.minutes,
       steps: z.steps,
-      ref: z.ref,
       bounds: z.bounds,
-      sport: z.sport,
-      note: z.ref ? '' : 'Allure seuil / FTP non renseignée sur Intervals.icu : étapes sans cible classées en EF.',
+      targetBounds: z.targetBounds,
+      km: z.km,
     });
   }
 
@@ -762,9 +798,7 @@
   function updateEditComputedInfo() {
     const minutes = parseDescriptionDurationMinutes(el.editDescription.value);
     const rpe = Math.min(10, Math.max(1, parseInt(el.editRpe.value) || 3));
-    el.editComputedInfo.textContent = minutes > 0
-      ? `Durée : ${fmtMinutes(minutes)} · Charge Foster : ${Math.round(minutes * rpe)}`
-      : '⚠ Aucune durée reconnue dans la description — la durée précédente sera conservée.';
+    el.editComputedInfo.textContent = `Charge Foster : ${minutes > 0 ? Math.round(minutes * rpe) : '–'}`;
     updateEditZones();
   }
 
@@ -783,7 +817,7 @@
     editingType = p.type;
     if (el.editZoneBlock) el.editZoneBlock.innerHTML = '';
     fillEditForm(p);
-    el.editRealNotice.style.display = 'none';
+
     el.editModal.style.display = 'flex';
   }
 
@@ -805,7 +839,7 @@
     editingType = (staged && staged.type) || base.type;
     if (el.editZoneBlock) el.editZoneBlock.innerHTML = '';
     fillEditForm(staged || base);
-    el.editRealNotice.style.display = 'block';
+
     el.editModal.style.display = 'flex';
   }
 
@@ -906,7 +940,6 @@
     }
     html += `<div class="metric-grid">${tiles}</div>`;
     if (!isMissed && s.realNote) html += `<p class="recap-note">${escHtml(s.realNote)}</p>`;
-    if (isMissed) html += `<p class="caption">Aucune activité réelle enregistrée pour cette séance.</p>`;
 
     // Analyse avancée : vraie activité (pas une séance manquée) de course à pied/trail ou de vélo.
     const activityId = !isMissed && s.activityId != null ? s.activityId : null;
@@ -980,11 +1013,7 @@
         return `<tr>${cells.map((c) => `<td>${c}</td>`).join('')}</tr>`;
       })
       .join('');
-    const hasEstimate = rows.some((r) => r.wattsEstimated);
-    const footnote = hasEstimate
-      ? '<p class="caption" style="margin-top:6px;">~ : puissance estimée (pas de capteur), à partir du poids, du D+, du temps et de la distance.</p>'
-      : '';
-    return `<table class="intervals-table"><thead><tr>${headers.map((h) => `<th>${h}</th>`).join('')}</tr></thead><tbody>${body}</tbody></table>${footnote}`;
+    return `<table class="intervals-table"><thead><tr>${headers.map((h) => `<th>${h}</th>`).join('')}</tr></thead><tbody>${body}</tbody></table>`;
   }
 
   /** Bloc "Temps par zone" de l'analyse avancée : réalisé (serveur) comparé au prévu de la séance. */
@@ -997,18 +1026,10 @@
       .map((r) => ({ zone: r.zone, min: r.movingTime / 60, label: `#${r.index}${r.typeLabel ? ' ' + r.typeLabel : ''}` }));
     if (!zones || !zones.minutes) {
       return planned
-        ? zoneBlockHtml({ planned, steps: plannedSteps, ref: plannedZones.ref, bounds: plannedZones.bounds, sport: plannedZones.sport, note: 'Temps par zone réalisé indisponible pour cette activité.' })
+        ? zoneBlockHtml({ planned, steps: plannedSteps, bounds: plannedZones.bounds, targetBounds: plannedZones.targetBounds, km: plannedZones.km })
         : '';
     }
-    const notes = [];
-    if (zones.source === 'approx') {
-      notes.push(zones.sport === 'Vélo' ? 'Réalisé : zones de puissance Intervals.icu redistribuées au prorata.' : 'Réalisé : flux indisponible, zones Intervals.icu redistribuées au prorata.');
-    }
-    if (zones.hillyMin > 0) {
-      notes.push(`Réalisé : allure sur le plat, ${zones.basis === 'watts' ? 'puissance' : 'VAP'} sur les ${fmtZoneMin(zones.hillyMin)} en côte ou descente (pente ≥ 2 %).`);
-    }
-    if (!planned) notes.push('Pas de séance prévue liée : réalisé seul.');
-    return zoneBlockHtml({ planned, realized: zones.minutes, steps: plannedSteps, realizedSteps, ref: zones.ref, bounds: zones.bounds, sport: zones.sport, note: notes.join(' ') });
+    return zoneBlockHtml({ planned, realized: zones.minutes, steps: plannedSteps, realizedSteps, bounds: zones.bounds, targetBounds: plannedZones && plannedZones.targetBounds });
   }
 
   /** Marque/démarque une séance réelle pour suppression (en attente de confirmation) ; annule toute modification en attente sur cette séance. */
@@ -1660,6 +1681,9 @@
       if (gen !== athleteGen) return;
       if (!res.ok) throw new Error(body.error);
       zoneHistory = body.byWeek || {};
+      zoneHistoryBySport = { ...zoneHistoryBySport, ...(body.byWeekSport || {}) };
+      if (!zoneHistoryFrom || qs.get('start') < zoneHistoryFrom) zoneHistoryFrom = qs.get('start');
+      renderMonthCalendar();
     } catch (_) {
       if (gen !== athleteGen) return;
       zoneHistory = {};
@@ -1711,11 +1735,20 @@
   /** Minutes par zone des séances planifiées restantes, par semaine (modifs / suppressions / ajouts en attente appliqués). */
   function plannedZoneMinutesByWeek() {
     const byWeek = {};
-    const add = (date, zones) => {
-      if (!zones || !date || date < todayIso()) return;
+    forEachPlannedZones((date, zones) => {
       const week = getMondayIso(date);
       const arr = byWeek[week] || (byWeek[week] = [0, 0, 0, 0]);
       zones.minutes.forEach((m, i) => (arr[i] += m));
+    });
+    return byWeek;
+  }
+
+  /** Chaque séance planifiée restante (modifs / suppressions / ajouts en attente appliqués) :
+   * `cb(date, type, zones|null, movingSec)`. `zones` est null tant qu'elles sont en calcul ou sans structure. */
+  function forEachRemainingPlanned(cb) {
+    const add = (date, type, zones, movingSec) => {
+      if (!date || date < todayIso()) return;
+      cb(date, type, zones || null, Number(movingSec) || 0);
     };
     for (const s of allRealSessionsInCache()) {
       if (s.status !== 'upcoming' && s.status !== 'today') continue;
@@ -1723,10 +1756,75 @@
       if (key && pendingDeletes.has(key)) continue;
       const edit = key ? pendingEdits[key] : null;
       const descChanged = edit && edit.description != null && (edit.description !== s.description || (edit.type && edit.type !== s.type));
-      add(edit && edit.date ? edit.date : s.date, descChanged ? zonesFromText(edit.type || s.type, edit.description) : s.zones);
+      const type = (edit && edit.type) || s.type;
+      const moving = edit && edit.moving_time != null ? edit.moving_time : s.movingTime;
+      add(edit && edit.date ? edit.date : s.date, type, descChanged ? zonesFromText(type, edit.description) : s.zones, moving);
     }
-    for (const p of pendingSessions) add(p.date, zonesFromText(p.type, p.description));
-    return byWeek;
+    for (const p of pendingSessions) add(p.date, p.type, zonesFromText(p.type, p.description), p.moving_time);
+  }
+
+  /** Zones de chaque séance planifiée restante : `cb(date, zones, type)` (séances sans zones ignorées). */
+  function forEachPlannedZones(cb) {
+    forEachRemainingPlanned((date, type, zones) => {
+      if (zones) cb(date, zones, type);
+    });
+  }
+
+  const isRunType = (t) => (SPORT_TYPE_MAP[t] || t) === 'Run' || t === 'VirtualRun';
+  const isBikeType = (t) => (SPORT_TYPE_MAP[t] || t) === 'Ride';
+
+  /** Heures et minutes de qualité pondérée (sub-seuil ×1, VO2 ×2) CAP / vélo d'une semaine :
+   * réalisé (séances réalisées et hors plan ; zones de l'historique) + planifié restant (durée prévue,
+   * zones des étapes). `est` = une partie est estimée ; `q` = null si les zones réalisées ne sont pas connues. */
+  function weekSportStats(week) {
+    const end = addDaysIso(week, 6);
+    const mk = () => ({ min: 0, zones: [0, 0, 0, 0], est: false });
+    const st = { Run: mk(), Ride: mk() };
+    const sportOf = (t) => (isRunType(t) ? 'Run' : isBikeType(t) ? 'Ride' : null);
+    for (const s of allRealSessionsInCache()) {
+      if (s.status !== 'done' && s.status !== 'extra') continue;
+      if (!s.date || s.date < week || s.date > end) continue;
+      const sport = sportOf(s.realType || s.type);
+      if (sport && s.realMovingTime > 0) st[sport].min += s.realMovingTime / 60;
+    }
+    const histKnown = !!zoneHistoryFrom && week >= zoneHistoryFrom;
+    const hist = zoneHistoryBySport[week] || {};
+    for (const sport of ['Run', 'Ride']) (hist[sport] || []).forEach((m, i) => (st[sport].zones[i] += m || 0));
+    forEachRemainingPlanned((date, type, zones, movingSec) => {
+      if (date < week || date > end) return;
+      const sport = sportOf(type);
+      if (!sport) return;
+      const min = movingSec > 0 ? movingSec / 60 : zones && zones.minutes ? zones.minutes.reduce((x, y) => x + y, 0) : 0;
+      if (min > 0) { st[sport].min += min; st[sport].est = true; }
+      if (zones && zones.minutes) zones.minutes.forEach((m, i) => (st[sport].zones[i] += m || 0));
+    });
+    const isPast = end < todayIso();
+    for (const sport of ['Run', 'Ride']) {
+      st[sport].q = histKnown || !isPast ? window.QualityCoherence.weightedQuality(st[sport].zones) : null;
+    }
+    return st;
+  }
+
+  /** « · 🏃 ~3h 05min (Q ~40min) · 🚴 ~1h 57min (Q ~15min) » : heures et qualité pondérée par sport. */
+  function weekSportText(week) {
+    const st = weekSportStats(week);
+    const parts = [];
+    for (const [sport, icon] of [['Run', '🏃'], ['Ride', '🚴']]) {
+      const x = st[sport];
+      if (x.min < 1) continue;
+      const tilde = x.est ? '~' : '';
+      const q = x.q != null ? ` (Q ${tilde}${fmtMinutes(Math.round(x.q))})` : '';
+      parts.push(`<span title="Q = qualité pondérée : sub-seuil ×1 + VO2 ×2">${icon} ${tilde}${fmtMinutes(Math.round(x.min))}${q}</span>`);
+    }
+    return parts.length ? ` · ${parts.join(' · ')}` : '';
+  }
+
+  /** Charge Foster réelle d'une semaine passée (séances réalisées et hors plan du calendrier). */
+  function pastWeekFoster(week) {
+    const end = addDaysIso(week, 6);
+    return allRealSessionsInCache()
+      .filter((s) => (s.status === 'done' || s.status === 'extra') && s.date && s.date >= week && s.date <= end)
+      .reduce((t, s) => t + (Number.isFinite(s.realLoad) ? s.realLoad : 0), 0);
   }
 
   function renderZoneChart(timelineWeeks) {
@@ -1863,6 +1961,8 @@
       pendingDeletes.clear();
       loadChronicData();
       zoneHistory = null;
+      zoneHistoryBySport = {};
+      zoneHistoryFrom = null;
       loadZoneHistory();
       fetchCalendarMonth(currentYear, currentMonth);
       refreshAll();

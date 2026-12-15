@@ -68,6 +68,10 @@
   // Petit écran : légendes et graduations compactes, titres d'axes masqués.
   const isMobile = () => window.matchMedia && window.matchMedia('(max-width: 600px)').matches;
   if (isMobile()) {
+    // Téléphone : pas d'animation d'apparition et rendu plafonné à 2× (au lieu de 3× sur iPhone) :
+    // dessin nettement plus rapide, sans différence visible à cette taille d'écran.
+    d.animation = false;
+    d.devicePixelRatio = Math.min(window.devicePixelRatio || 1, 2);
     d.font.size = 10;
     Object.assign(d.plugins.legend.labels, { boxWidth: 6, boxHeight: 6, padding: 7, font: { size: 10 } });
     d.plugins.tooltip.padding = 7;

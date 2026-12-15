@@ -1205,6 +1205,56 @@ function stepsFromDescription(description, isBike) {
 }
 
 /**
+ * CAP : vitesse moyenne estimée (m/s) d'une étape planifiée et libellé de sa cible d'allure quand elle
+ * est précise (min/km ou % de l'allure seuil). Cible précise -> milieu de la cible ; sinon (zone
+ * d'allure, cible FC, étape libre) -> allure au milieu de son palier. `speed` null sans allure seuil.
+ */
+function runStepEstimate(step, settings, bucket) {
+  const threshold = settings && settings.threshold_pace > 0 ? settings.threshold_pace : null;
+  const t = step && step.pace;
+  const secsLabel = (a, b) => {
+    const lo = Math.min(a, b);
+    const hi = Math.max(a, b);
+    return lo === hi ? `${fmtPaceSecs(lo)}/km` : `${fmtPaceSecs(lo)}–${fmtPaceSecs(hi)}/km`;
+  };
+  if (t && t.units === 'secs') {
+    const a = Number(t.start != null ? t.start : t.value);
+    const b = Number(t.end != null ? t.end : a);
+    if (a > 0 && b > 0) return { speed: 1000 / ((a + b) / 2), target: secsLabel(a, b) };
+  }
+  if (t && t.units === '%pace') {
+    const a = Number(t.start != null ? t.start : t.value);
+    const b = Number(t.end != null ? t.end : a);
+    if (a > 0 && b > 0) {
+      if (!threshold) return { speed: null, target: a === b ? `${a} % allure seuil` : `${Math.min(a, b)}–${Math.max(a, b)} % allure seuil` };
+      // % de la vitesse seuil : le % le plus haut donne l'allure la plus rapide (moins de s/km).
+      return { speed: (threshold * (a + b)) / 200, target: secsLabel(1000 / ((threshold * a) / 100), 1000 / ((threshold * b) / 100)) };
+    }
+  }
+  if (!threshold) return { speed: null, target: null };
+  if (t && t.units === 'pace_zone') {
+    // Milieu des zones d'allure demandées ; Z1 démarre à "haut de Z1 − 15 pts" (et non à 0 %, qui
+    // donnerait une allure de marche), une zone ouverte s'arrête à "bas + 10 pts".
+    const upper = settings && Array.isArray(settings.pace_zones) && settings.pace_zones.length ? settings.pace_zones : DEFAULT_PACE_ZONES;
+    const z1 = Math.round(Number(t.value != null ? t.value : t.start));
+    const z2 = Math.round(Number(t.value != null ? t.value : t.end != null ? t.end : t.start));
+    if (z1 >= 1 && z2 >= 1) {
+      const lo = Math.min(Math.min(z1, z2), upper.length);
+      const hi = Math.min(Math.max(z1, z2), upper.length);
+      const low = lo <= 1 ? upper[0] - 15 : upper[lo - 2];
+      let high = upper[hi - 1];
+      if (!(high > 0) || high >= 300) high = low + 10;
+      return { speed: (threshold * (low + high)) / 200, target: null };
+    }
+  }
+  // Milieu du palier (% de la vitesse seuil) ; paliers extrêmes bornés arbitrairement (EF dès
+  // borne basse − 15 pts, VO2 jusqu'à borne haute + 10 pts).
+  const b = paceBoundsFor(settings);
+  const mids = [b[0] - 7.5, (b[0] + b[1]) / 2, (b[1] + b[2]) / 2, b[2] + 5];
+  return { speed: (threshold * mids[bucket]) / 100, target: null };
+}
+
+/**
  * Minutes par zone (EF / zone grise / sub-seuil / VO2) de séances planifiées, avec les mêmes règles
  * que la projection du dashboard. `sessions` : [{ key, type, description, workoutDoc? }] ; le
  * workout_doc d'Intervals.icu est privilégié quand il existe (séance déjà envoyée et non modifiée).
@@ -1225,18 +1275,47 @@ function classifyPlannedSessions(profile, sessions) {
     if (!steps.length) continue;
     const minutes = [0, 0, 0, 0];
     const profileSteps = []; // déroulé de la séance, étapes consécutives de même palier fusionnées
+    // CAP : bornes réelles des cibles d'allure précises (par palier) et distance estimée.
+    const run = isRun ? { km: [0, 0, 0, 0], targets: [[], [], [], []], hasDistance: false } : null;
     for (const { step, secs } of steps) {
       const { bucket } = isBike ? classifyBikeStep(step, settings) : classifyRunStep(step, settings);
       minutes[bucket] += secs / 60;
+      let km = null;
+      let target = null;
+      if (run) {
+        const est = runStepEstimate(step, settings, bucket);
+        target = est.target;
+        if (target && !run.targets[bucket].includes(target)) run.targets[bucket].push(target);
+        if (est.speed > 0) {
+          km = (est.speed * secs) / 1000;
+          run.km[bucket] += km;
+          run.hasDistance = true;
+        }
+      }
       const last = profileSteps[profileSteps.length - 1];
-      if (last && last.zone === bucket) last.min += secs / 60;
-      else profileSteps.push({ zone: bucket, min: secs / 60 });
+      if (last && last.zone === bucket) {
+        last.min += secs / 60;
+        if (km != null) last.km = (last.km || 0) + km;
+        if (target && !last.targets.includes(target)) last.targets.push(target);
+      } else {
+        profileSteps.push({ zone: bucket, min: secs / 60, km, targets: target ? [target] : [] });
+      }
     }
+    const round1 = (v) => Math.round(v * 10) / 10;
     out[s.key] = {
       sport: isBike ? 'Vélo' : 'CAP',
-      minutes: minutes.map((m) => Math.round(m * 10) / 10),
-      steps: profileSteps.map((p) => ({ zone: p.zone, min: Math.round(p.min * 10) / 10 })),
+      minutes: minutes.map(round1),
+      steps: profileSteps.map((p) => ({
+        zone: p.zone,
+        min: round1(p.min),
+        ...(p.km != null ? { km: Math.round(p.km * 100) / 100 } : {}),
+        ...(p.targets.length ? { target: p.targets.join(' · ') } : {}),
+      })),
       ...zoneReference(isBike, settings),
+      // Bornes demandées par la séance (allure précise : min/km ou % de l'allure seuil), par palier ;
+      // null = palier sans cible précise (on garde alors les bornes de la zone).
+      ...(run ? { targetBounds: run.targets.map((t) => (t.length ? t.join(' · ') : null)) } : {}),
+      ...(run && run.hasDistance ? { km: run.km.map((k) => Math.round(k * 100) / 100) } : {}),
     };
   }
   return out;
@@ -1364,11 +1443,21 @@ async function buildRealizedZoneHistory(apiKey, athleteId, startIso, endIso) {
   const pace = await buildPaceZoneChart(f, [], profile, apiKey, null).catch(() => null);
   const bike = buildPowerZoneChartFor(f, [], profile, BIKE_TYPES, 'Ride', sportLabelFor);
   const byWeek = {};
-  for (const r of [...((pace && pace.pace && pace.pace.rows) || []), ...(bike.rows || [])]) {
-    const arr = byWeek[r.week] || (byWeek[r.week] = [0, 0, 0, 0]);
-    r.minutes.forEach((m, i) => (arr[i] += m));
-  }
-  return { byWeek };
+  const byWeekSport = {}; // { semaine: { Run: [4], Ride: [4] } }
+  const add = (rows, sport) => {
+    for (const r of rows || []) {
+      const arr = byWeek[r.week] || (byWeek[r.week] = [0, 0, 0, 0]);
+      const w = byWeekSport[r.week] || (byWeekSport[r.week] = {});
+      const sArr = w[sport] || (w[sport] = [0, 0, 0, 0]);
+      r.minutes.forEach((m, i) => {
+        arr[i] += m;
+        sArr[i] += m;
+      });
+    }
+  };
+  add(pace && pace.pace && pace.pace.rows, 'Run');
+  add(bike.rows, 'Ride');
+  return { byWeek, byWeekSport };
 }
 
 /** Projection FC, tous sports planifiés : cible FC -> zone FC (Z1 / Z2-Z3 / Z4 / Z5-Z7) ; à défaut,
@@ -1757,8 +1846,82 @@ async function buildDashboardData({
     currentWeekSessions,
     notes: forecast.notes,
     forecastError,
-    debugRaw: forecast.debugRaw,
   };
+}
+
+// ------------------------------------------------------------
+// Comparateur de périodes : totaux par sport (km, D+, kJ, temps) et minutes par palier (zones FC,
+// zones de travail : allure CAP / puissance vélo), pour 2 périodes libres.
+// ------------------------------------------------------------
+function activityKj(a) {
+  const kjCol = a.kilojoules ?? a.total_work ?? a.work_kj;
+  if (kjCol != null) return NUM(kjCol, 0);
+  if (a.icu_average_watts != null || a.average_watts != null) {
+    return (NUM(a.icu_average_watts ?? a.average_watts, 0) * NUM(a.moving_time, 0)) / 1000;
+  }
+  return 0;
+}
+
+/** Somme des lignes {sport, minutes[]} par sport (labelFn ramène le sport au libellé du comparateur). */
+function sumZoneRowsBySport(rows, labelFn = (s) => s, out = {}) {
+  for (const r of rows || []) {
+    const sport = labelFn(r.sport);
+    const acc = out[sport] || (out[sport] = [0, 0, 0, 0]);
+    r.minutes.forEach((m, i) => (acc[i] += m));
+  }
+  return out;
+}
+
+async function buildComparePeriod(apiKey, athleteId, profile, start, end) {
+  const f = prepareActivities(await fetchIntervalsEvents(apiKey, start, end, athleteId)).filter(
+    (a) => a.date && compareIso(a.date, start) >= 0 && compareIso(a.date, end) <= 0
+  );
+  const bySport = {};
+  for (const a of f) {
+    const sport = sportLabelFor(a.type);
+    const acc = bySport[sport] || (bySport[sport] = { km: 0, dplus: 0, kj: 0, hours: 0, sessions: 0 });
+    acc.km += NUM(a.distance, 0) / 1000;
+    acc.dplus += NUM(a.total_elevation_gain, 0);
+    acc.kj += activityKj(a);
+    acc.hours += NUM(a.moving_time, 0) / 3600;
+    acc.sessions += 1;
+  }
+
+  const hrZones = sumZoneRowsBySport(buildHrZoneChart(f, [], null, profile).rows);
+
+  // Zones de travail : puissance pour le vélo, allure (flux de vitesse) pour la CAP — mêmes paliers
+  // EF / zone grise / sub-seuil / VO2 que le graphique "Travail par zone".
+  const workZones = sumZoneRowsBySport(buildPowerZoneChart(f, [], profile, null).bike.rows);
+  try {
+    const pace = await buildPaceZoneChart(f, [], profile, apiKey, null);
+    sumZoneRowsBySport(pace.pace.rows, () => 'Run / Trail', workZones);
+  } catch (e) {
+    // défensif : les zones d'allure ne doivent pas faire échouer la comparaison
+  }
+
+  // Temps sans zone (séance sans FC, sport sans zone d'allure / de puissance, capteur absent…) :
+  // reste du temps de déplacement, sport par sport, dans un 5e palier "Autre". Les écarts d'arrondi
+  // (minutes arrondies par semaine) sous 1 % du temps du sport sont ignorés.
+  for (const zones of [hrZones, workZones]) {
+    for (const [sport, v] of Object.entries(bySport)) {
+      const arr = zones[sport] || (zones[sport] = [0, 0, 0, 0]);
+      const total = v.hours * 60;
+      const rest = total - arr.reduce((t, m) => t + m, 0);
+      arr.push(rest > Math.max(1, total * 0.01) ? Math.round(rest) : 0);
+    }
+  }
+
+  return { start, end, sessions: f.length, bySport, hrZones, workZones };
+}
+
+const COMPARE_NO_ZONE_ID = 'Autre (sans zone)';
+
+async function buildCompareData({ apiKey, athleteId = '0', periods }) {
+  const profile = await fetchAthleteProfile(apiKey, athleteId).catch(() => null);
+  const out = [];
+  // Séquentiel : le calcul des zones d'allure lit des flux Intervals.icu (débit limité).
+  for (const p of periods) out.push(await buildComparePeriod(apiKey, athleteId, profile, p.start, p.end));
+  return { periods: out, hrZoneIds: [...HR_ZONE_GROUP_IDS, COMPARE_NO_ZONE_ID], workZoneIds: [...POWER_ZONE_GROUP_IDS, COMPARE_NO_ZONE_ID] };
 }
 
 /** Données du widget iOS "Semaine" : uniquement la semaine en cours (calendrier + activités de lundi
@@ -1780,4 +1943,4 @@ async function buildWeekWidgetData({ apiKey, athleteId = '0' }) {
   return { currentWeekSessions: buildCurrentWeekSessions(events, prepareActivities(activities), zonesById) };
 }
 
-module.exports = { buildDashboardData, buildWeekWidgetData, classifyPlannedSessions, buildRealizedZoneHistory, realizedActivityZones };
+module.exports = { buildDashboardData, buildCompareData, buildWeekWidgetData, classifyPlannedSessions, buildRealizedZoneHistory, realizedActivityZones };

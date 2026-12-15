@@ -379,6 +379,79 @@
   }
 
   // ------------------------------------------------------------
+  // Séries masquables (graphiques CAP / Vélo) : cases à cocher au-dessus du graphique, choix mémorisé.
+  // Chaque dataset porte `toggleGroups` : il est visible si aucun de ses groupes n'est masqué
+  // (ex : "Heures planifiées" disparaît en masquant "Heures" ou "Planifié").
+  // ------------------------------------------------------------
+  function loadHiddenSet(storageKey) {
+    try {
+      const saved = JSON.parse(localStorage.getItem(storageKey) || '[]');
+      return new Set(Array.isArray(saved) ? saved : []);
+    } catch (e) {
+      return new Set();
+    }
+  }
+
+  function applySeriesVisibility(chart, hidden) {
+    chart.data.datasets.forEach((ds, idx) => {
+      const groups = ds.toggleGroups || [];
+      chart.setDatasetVisibility(idx, !groups.some((g) => hidden.has(g)));
+    });
+    chart.update();
+  }
+
+  /** `groups` : [{ key, label }] ; ne propose que les groupes présents dans les datasets. */
+  function setupSeriesToggles(chartKey, containerId, groups, storageKey) {
+    const chart = charts[chartKey];
+    const el = document.getElementById(containerId);
+    if (!el) return;
+    if (!chart) {
+      el.innerHTML = '';
+      return;
+    }
+    const present = new Set(chart.data.datasets.flatMap((ds) => ds.toggleGroups || []));
+    const available = groups.filter((g) => present.has(g.key));
+    const hidden = loadHiddenSet(storageKey);
+    const save = () => localStorage.setItem(storageKey, JSON.stringify([...hidden]));
+    el.innerHTML = available
+      .map((g) => `<label class="chip-check"><input type="checkbox" value="${g.key}" ${hidden.has(g.key) ? '' : 'checked'}/><span>${escapeHtml(g.label)}</span></label>`)
+      .join('');
+    el.querySelectorAll('input[type="checkbox"]').forEach((cb) => {
+      cb.addEventListener('change', () => {
+        if (cb.checked) hidden.delete(cb.value); else hidden.add(cb.value);
+        save();
+        applySeriesVisibility(chart, hidden);
+      });
+    });
+    // Un clic sur la légende agit comme la case à cocher du groupe principal de la série.
+    chart.options.plugins.legend.onClick = (e, item) => {
+      const ds = chart.data.datasets[item.datasetIndex];
+      const key = ds && ds.toggleGroups && ds.toggleGroups[0];
+      if (!key) return;
+      if (hidden.has(key)) hidden.delete(key); else hidden.add(key);
+      save();
+      const cb = el.querySelector(`input[value="${key}"]`);
+      if (cb) cb.checked = !hidden.has(key);
+      applySeriesVisibility(chart, hidden);
+    };
+    applySeriesVisibility(chart, hidden);
+  }
+
+  const CAP_TOGGLE_GROUPS = [
+    { key: 'km', label: 'Km' },
+    { key: 'dplus', label: 'D+' },
+    { key: 'heures', label: 'Heures' },
+    { key: 'planned', label: 'Planifié' },
+  ];
+  const BIKE_TOGGLE_GROUPS = [
+    { key: 'km', label: 'Km' },
+    { key: 'dplus', label: 'D+' },
+    { key: 'heures', label: 'Heures' },
+    { key: 'kj', label: 'kJ' },
+    { key: 'planned', label: 'Planifié' },
+  ];
+
+  // ------------------------------------------------------------
   // Graphique 2 — CAP (km / D+ / heures)
   // ------------------------------------------------------------
   function renderCapChart(data) {
@@ -389,6 +462,7 @@
     if (!c.weeks.length) {
       el.style.display = 'none';
       empty.style.display = 'block';
+      setupSeriesToggles('cap', 'cap-toggles', [], 'dash.capHidden');
       return;
     }
     el.style.display = 'block';
@@ -401,6 +475,7 @@
         data: c.weeks.map((w, i) => ({ x: w, y: c.km[i] })),
         backgroundColor: '#FF6B35',
         stack: 'run',
+        toggleGroups: ['km'],
         yAxisID: 'y',
       },
       {
@@ -409,6 +484,7 @@
         data: c.weeks.map((w, i) => ({ x: w, y: c.dplusScaled[i], dplus: c.dplus[i] })),
         backgroundColor: '#8B4513',
         stack: 'run',
+        toggleGroups: ['dplus'],
         yAxisID: 'y',
       },
       {
@@ -419,6 +495,7 @@
         borderWidth: 3,
         pointRadius: 3,
         yAxisID: 'y2',
+        toggleGroups: ['heures'],
       },
     ];
 
@@ -429,6 +506,7 @@
         data: c.plannedWeeks.map((w, i) => ({ x: w, y: c.plannedHeures[i], race: (c.plannedRaces || [])[i] })),
         borderColor: '#1F77B4',
         borderDash: [6, 4],
+        toggleGroups: ['planned', 'heures'],
         borderWidth: 2,
         pointStyle: 'circle',
         pointRadius: 4,
@@ -467,6 +545,7 @@
         },
       },
     });
+    setupSeriesToggles('cap', 'cap-toggles', CAP_TOGGLE_GROUPS, 'dash.capHidden');
   }
 
   // ------------------------------------------------------------
@@ -480,6 +559,7 @@
     if (!c.weeks.length) {
       el.style.display = 'none';
       empty.style.display = 'block';
+      setupSeriesToggles('bike', 'bike-toggles', [], 'dash.bikeHidden');
       return;
     }
     el.style.display = 'block';
@@ -492,6 +572,7 @@
         data: c.weeks.map((w, i) => ({ x: w, y: c.km[i] })),
         backgroundColor: '#4A90D9',
         stack: 'bike',
+        toggleGroups: ['km'],
         yAxisID: 'y',
       },
       {
@@ -500,6 +581,7 @@
         data: c.weeks.map((w, i) => ({ x: w, y: c.dplusScaled[i], dplus: c.dplus[i] })),
         backgroundColor: '#2C5F8A',
         stack: 'bike',
+        toggleGroups: ['dplus'],
         yAxisID: 'y',
       },
       {
@@ -510,6 +592,7 @@
         borderWidth: 3,
         pointRadius: 3,
         yAxisID: 'y2',
+        toggleGroups: ['heures'],
       },
       {
         type: 'line',
@@ -517,6 +600,7 @@
         data: c.weeks.map((w, i) => ({ x: w, y: c.kj[i] })),
         borderColor: '#7B2D8E',
         borderDash: [3, 3],
+        toggleGroups: ['kj'],
         borderWidth: 3,
         pointRadius: 3,
         yAxisID: 'y3',
@@ -530,6 +614,7 @@
         data: c.plannedWeeks.map((w, i) => ({ x: w, y: c.plannedHeures[i], race: (c.plannedRaces || [])[i] })),
         borderColor: '#F5A623',
         borderDash: [6, 4],
+        toggleGroups: ['planned', 'heures'],
         borderWidth: 2,
         pointStyle: 'circle',
         pointRadius: 4,
@@ -543,6 +628,7 @@
           data: c.plannedWeeks.map((w, i) => ({ x: w, y: c.plannedKj[i] })),
           borderColor: '#7B2D8E',
           borderDash: [6, 4],
+          toggleGroups: ['planned', 'kj'],
           borderWidth: 2,
           pointStyle: 'circle',
           pointRadius: 4,
@@ -584,6 +670,7 @@
         },
       },
     });
+    setupSeriesToggles('bike', 'bike-toggles', BIKE_TOGGLE_GROUPS, 'dash.bikeHidden');
   }
 
   // ------------------------------------------------------------
@@ -1060,7 +1147,7 @@
         drawStackedZoneChart('combinedZone', 'chart-combined', weeks, COMBINED_ZONE_IDS, COMBINED_ZONE_IDS, PACE_ZONE_COLORS,
           rows, new Set(['CAP', 'Vélo']), null, null, { rows: plannedRows }, { afterLabel, coherence: true });
     }
-    caption.textContent += ` Pastille de l'infobulle = qualité pondérée (grise ×0,5, sub-seuil ×1, VO2 ×2) : verte si ${QUALITY_MIN_PCT}–${QUALITY_MAX_PCT} % du temps et ≤ +${QUALITY_MAX_JUMP_PTS} pt vs moy. ${QUALITY_LOOKBACK_WEEKS} sem.`;
+    caption.textContent += ` Pastille de l'infobulle = qualité pondérée (sub-seuil ×1, VO2 ×2) : verte si ${QUALITY_MIN_PCT}–${QUALITY_MAX_PCT} % du temps et ≤ +${QUALITY_MAX_JUMP_PTS} pt vs moy. ${QUALITY_LOOKBACK_WEEKS} sem.`;
     draw();
   }
 
@@ -1389,9 +1476,474 @@
   }
 
   // ------------------------------------------------------------
+  // Comparateur de périodes (2 à CMP_MAX_PERIODS), filtrable par sport, en camemberts ou en courbes.
+  // Volumes (km, D+, kJ, temps) : répartition par sport. Zones (FC, travail) : répartition par palier.
+  // Évolution : chaque période par rapport à la précédente. % affiché : part dans la période.
+  // ------------------------------------------------------------
+  const CMP_STORAGE_KEY = 'dash.compare';
+  const CMP_MAX_PERIODS = 8;
+  const CMP_METRICS = [
+    { key: 'km', label: 'Km', kind: 'sport', fmt: (v) => `${v.toFixed(v >= 100 ? 0 : 1)} km` },
+    { key: 'dplus', label: 'D+', kind: 'sport', fmt: (v) => `${Math.round(v)} m` },
+    { key: 'kj', label: 'kJ', kind: 'sport', fmt: (v) => `${Math.round(v)} kJ` },
+    { key: 'hours', label: 'Temps', kind: 'sport', fmt: (v) => fmtHours(v) },
+    { key: 'hrZones', label: 'Temps en zone FC', kind: 'zone', fmt: (v) => fmtHours(v / 60) },
+    { key: 'workZones', label: 'Temps en zone de travail', kind: 'zone', fmt: (v) => fmtHours(v / 60) },
+  ];
+  const CMP_DEFAULT_METRICS = ['km', 'dplus', 'hours', 'hrZones'];
+  const SPORT_COLORS = { 'Run / Trail': '#FF6B35', Ride: '#4A90D9' };
+  const EXTRA_SPORT_COLORS = ['#35c46f', '#a78bfa', '#eab308', '#ec4899', '#14b8a6', '#94a3b8', '#f97316', '#0ea5e9'];
+  const PERIOD_COLORS = ['#94a3b8', '#ff6b35', '#60a5fa', '#35c46f', '#a78bfa', '#eab308', '#ec4899', '#14b8a6'];
+
+  let cmpData = null; // dernière réponse de /api/dashboard/compare
+  let cmpSeq = 0;
+
+  function isoDate(d) {
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  }
+  function addDays(iso, days) {
+    const [y, m, d] = iso.split('-').map(Number);
+    const dt = new Date(y, m - 1, d);
+    dt.setDate(dt.getDate() + days);
+    return isoDate(dt);
+  }
+  function daysBetween(a, b) {
+    const [y1, m1, d1] = a.split('-').map(Number);
+    const [y2, m2, d2] = b.split('-').map(Number);
+    return Math.round((Date.UTC(y2, m2 - 1, d2) - Date.UTC(y1, m1 - 1, d1)) / 86400000);
+  }
+
+  const cmpState = (() => {
+    const today = isoDate(new Date());
+    // Par défaut : 28 jours précédents (P1) puis 28 derniers jours (P2).
+    const def = {
+      periods: [{ start: addDays(today, -55), end: addDays(today, -28) }, { start: addDays(today, -27), end: today }],
+      metrics: CMP_DEFAULT_METRICS,
+      sports: null,
+      mode: 'pie',
+    };
+    try {
+      const saved = JSON.parse(localStorage.getItem(CMP_STORAGE_KEY) || 'null');
+      if (saved && typeof saved === 'object') {
+        // Ancien format à 2 périodes (aStart/aEnd/bStart/bEnd).
+        if (!Array.isArray(saved.periods) && saved.aStart) {
+          saved.periods = [{ start: saved.aStart, end: saved.aEnd }, { start: saved.bStart, end: saved.bEnd }];
+        }
+        const out = { ...def, ...saved };
+        if (!Array.isArray(out.periods) || out.periods.length < 2) out.periods = def.periods;
+        out.periods = out.periods.slice(0, CMP_MAX_PERIODS).map((p) => ({ start: p.start || '', end: p.end || '' }));
+        return out;
+      }
+    } catch (e) { /* ignore */ }
+    return def;
+  })();
+
+  function saveCmpState() {
+    const { periods, metrics, sports, mode } = cmpState;
+    localStorage.setItem(CMP_STORAGE_KEY, JSON.stringify({ periods, metrics, sports, mode }));
+  }
+
+  const periodColor = (i) => PERIOD_COLORS[i % PERIOD_COLORS.length];
+  const periodTag = (i) => `<span class="cmp-tag" style="--tag-color:${periodColor(i)}">P${i + 1}</span>`;
+
+  function renderCompareCard() {
+    return `
+      <div class="card" id="compare-card">
+        <div class="cmp-head">
+          <h3 class="card-title">Comparateur de périodes</h3>
+          <button type="button" class="btn-ghost" id="cmpModeBtn"></button>
+        </div>
+        <div class="cmp-periods" id="cmp-periods"></div>
+        <div class="cmp-actions">
+          <button type="button" class="btn-ghost" id="cmpAddBtn">+ Ajouter une période</button>
+          <button type="button" id="cmpRunBtn">Comparer</button>
+          <span class="caption" id="cmp-hint" style="display:none;">Périodes modifiées : clique sur « Comparer » pour mettre à jour.</span>
+        </div>
+        <div class="cmp-filter-label">Données</div>
+        <div class="checkbox-group" id="cmp-metrics"></div>
+        <div class="cmp-filter-label">Sports</div>
+        <div class="checkbox-group" id="cmp-sports"></div>
+        <div id="cmp-results"></div>
+      </div>`;
+  }
+
+  /** Relit les dates saisies dans l'état (avant ajout / suppression / calcul). */
+  function readPeriodInputs() {
+    cmpState.periods = cmpState.periods.map((p, i) => {
+      const s = document.getElementById(`cmpStart${i}`);
+      const e = document.getElementById(`cmpEnd${i}`);
+      return { start: s ? s.value : p.start, end: e ? e.value : p.end };
+    });
+  }
+
+  function renderPeriodInputs() {
+    const el = document.getElementById('cmp-periods');
+    if (!el) return;
+    const canRemove = cmpState.periods.length > 2;
+    el.innerHTML = cmpState.periods
+      .map(
+        (p, i) => `
+        <div class="cmp-period">
+          ${periodTag(i)}
+          <div class="field"><label for="cmpStart${i}">Début</label><input type="date" id="cmpStart${i}" value="${escapeHtml(p.start)}" /></div>
+          <div class="field"><label for="cmpEnd${i}">Fin</label><input type="date" id="cmpEnd${i}" value="${escapeHtml(p.end)}" /></div>
+          ${canRemove ? `<button type="button" class="btn-ghost cmp-remove" data-idx="${i}" title="Retirer cette période" aria-label="Retirer la période ${i + 1}">×</button>` : ''}
+        </div>`
+      )
+      .join('');
+    el.querySelectorAll('.cmp-remove').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        readPeriodInputs();
+        const idx = Number(btn.dataset.idx);
+        cmpState.periods.splice(idx, 1);
+        if (cmpData) cmpData.periods.splice(idx, 1); // le résultat déjà calculé reste valable sans elle
+        saveCmpState();
+        renderPeriodInputs();
+        renderCompareResults();
+        updateCmpHint();
+      });
+    });
+    const addBtn = document.getElementById('cmpAddBtn');
+    if (addBtn) addBtn.disabled = cmpState.periods.length >= CMP_MAX_PERIODS;
+  }
+
+  /** Nouvelle période : même durée que la dernière, juste après elle (ou juste avant la première si
+   * elle déborderait au-delà d'aujourd'hui). */
+  function addPeriod() {
+    readPeriodInputs();
+    if (cmpState.periods.length >= CMP_MAX_PERIODS) return;
+    const today = isoDate(new Date());
+    const last = cmpState.periods[cmpState.periods.length - 1];
+    const first = cmpState.periods[0];
+    const len = last.start && last.end ? Math.max(0, daysBetween(last.start, last.end)) : 27;
+    const after = last.end ? { start: addDays(last.end, 1), end: addDays(last.end, 1 + len) } : null;
+    if (after && after.end <= today) {
+      cmpState.periods.push(after);
+    } else {
+      const ref = first.start || today;
+      cmpState.periods.unshift({ start: addDays(ref, -1 - len), end: addDays(ref, -1) });
+    }
+    saveCmpState();
+    renderPeriodInputs();
+    updateCmpHint();
+  }
+
+  function cmpSports(data) {
+    const set = new Set();
+    data.periods.forEach((p) => {
+      Object.keys(p.bySport).forEach((sp) => set.add(sp));
+      Object.keys(p.hrZones).forEach((sp) => set.add(sp));
+      Object.keys(p.workZones).forEach((sp) => set.add(sp));
+    });
+    return [...set].sort();
+  }
+
+  function sportColorMap(sports) {
+    const map = {};
+    let i = 0;
+    sports.forEach((sp) => {
+      map[sp] = SPORT_COLORS[sp] || EXTRA_SPORT_COLORS[i++ % EXTRA_SPORT_COLORS.length];
+    });
+    return map;
+  }
+
+  /** Tranches { label, value, color } d'une période pour une donnée, sports filtrés. */
+  function cmpSlices(period, metric, sports, colors, data) {
+    if (metric.kind === 'sport') {
+      return sports.map((sp) => ({ label: sp, value: (period.bySport[sp] && period.bySport[sp][metric.key]) || 0, color: colors[sp] }));
+    }
+    const ids = metric.key === 'hrZones' ? data.hrZoneIds : data.workZoneIds;
+    // 5e palier "Autre (sans zone)" en gris neutre.
+    const zoneColors = [...(metric.key === 'hrZones' ? HR_ZONE_COLORS : PACE_ZONE_COLORS), '#71717a'];
+    const totals = ids.map(() => 0);
+    sports.forEach((sp) => (period[metric.key][sp] || []).forEach((m, i) => (totals[i] += m)));
+    return ids.map((id, i) => ({ label: id, value: totals[i], color: zoneColors[i % zoneColors.length] }));
+  }
+
+  function fmtDelta(prev, cur) {
+    if (!(prev > 0)) return cur > 0 ? '<span class="pill pill-green">nouveau</span>' : '';
+    const pct = Math.round(((cur - prev) / prev) * 100);
+    const cls = pct > 0 ? 'pill-green' : pct < 0 ? 'pill-orange' : '';
+    return `<span class="pill ${cls}">${pct > 0 ? '+' : ''}${pct} %</span>`;
+  }
+
+  const sharePct = (v, t) => (t > 0 ? Math.round((v / t) * 100) : 0);
+
+  function updateModeButton() {
+    const btn = document.getElementById('cmpModeBtn');
+    if (btn) btn.textContent = cmpState.mode === 'line' ? 'Voir en camemberts' : 'Voir en courbes';
+  }
+
+  function renderCompareResults() {
+    const out = document.getElementById('cmp-results');
+    if (!out || !cmpData) return;
+    Object.keys(charts).filter((k) => k.startsWith('cmp-')).forEach(destroyChart);
+    updateModeButton();
+
+    const allSports = cmpSports(cmpData);
+    const sportsEl = document.getElementById('cmp-sports');
+    if (!allSports.length) {
+      sportsEl.innerHTML = '';
+      out.innerHTML = '<p class="alert alert-info">Aucune activité sur ces périodes.</p>';
+      return;
+    }
+    const prevSports = cmpState.sports ? new Set(cmpState.sports) : null;
+    const selected = renderSportFilters(sportsEl, allSports, prevSports, (sel) => {
+      cmpState.sports = [...sel];
+      saveCmpState();
+      renderCompareResults();
+    });
+    const sports = allSports.filter((sp) => selected.has(sp));
+    const colors = sportColorMap(allSports);
+    const metrics = CMP_METRICS.filter((m) => cmpState.metrics.includes(m.key));
+    if (!metrics.length) {
+      out.innerHTML = '<p class="caption">Sélectionne au moins une donnée à comparer.</p>';
+      return;
+    }
+
+    const periods = cmpData.periods;
+    const isLine = cmpState.mode === 'line';
+    const periodTitle = (p) => `${formatFr(p.start)} → ${formatFr(p.end)}`;
+
+    const blocks = metrics.map((m) => {
+      const slicesByPeriod = periods.map((p) => cmpSlices(p, m, sports, colors, cmpData));
+      const totals = slicesByPeriod.map((sl) => sl.reduce((t, x) => t + x.value, 0));
+      // Lignes du tableau : une par sport / zone présent sur au moins une période.
+      const rowIdx = slicesByPeriod[0].map((_, i) => i).filter((i) => slicesByPeriod.some((sl) => sl[i].value > 0));
+      const cell = (v, t, prev) =>
+        `<td>${m.fmt(v)} <span class="cmp-pct">${t > 0 ? `${sharePct(v, t)} %` : '—'}</span>${prev != null ? ` ${fmtDelta(prev, v)}` : ''}</td>`;
+      const rows = rowIdx
+        .map((i) => {
+          const s0 = slicesByPeriod[0][i];
+          return `<tr><td><span class="cmp-swatch" style="background:${s0.color}"></span>${escapeHtml(s0.label)}</td>${slicesByPeriod
+            .map((sl, k) => cell(sl[i].value, totals[k], k > 0 ? slicesByPeriod[k - 1][i].value : null))
+            .join('')}</tr>`;
+        })
+        .join('');
+      const totalRow = `<tr class="cmp-total-row"><td>Total</td>${totals
+        .map((t, k) => `<td>${m.fmt(t)}${k > 0 ? ` ${fmtDelta(totals[k - 1], t)}` : ''}</td>`)
+        .join('')}</tr>`;
+      const table = `<div class="cmp-table-wrap"><table class="cmp-table"><thead><tr><th></th>${periods
+        .map((p, k) => `<th title="${periodTitle(p)}">P${k + 1}</th>`)
+        .join('')}</tr></thead><tbody>${rows}${totalRow}</tbody></table></div>`;
+
+      const visual = isLine
+        ? `<div class="cmp-line-wrap"><canvas id="cmp-${m.key}-line"></canvas></div>`
+        : `<div class="cmp-pies">${periods
+            .map(
+              (p, k) => `
+              <div class="cmp-pie">
+                <div class="cmp-pie-title">${periodTag(k)} ${periodTitle(p)}</div>
+                <div class="cmp-pie-wrap">${totals[k] > 0 ? `<canvas id="cmp-${m.key}-${k}"></canvas>` : '<div class="cmp-empty">Aucune donnée</div>'}</div>
+                <div class="cmp-total">${m.fmt(totals[k])} ${k > 0 ? fmtDelta(totals[k - 1], totals[k]) : ''}</div>
+              </div>`
+            )
+            .join('')}</div>`;
+
+      return {
+        m, slicesByPeriod, totals,
+        html: `
+          <div class="cmp-block">
+            <div class="cmp-block-head"><h4>${escapeHtml(m.label)}</h4></div>
+            ${visual}
+            ${rowIdx.length ? table : ''}
+          </div>`,
+      };
+    });
+
+    const legend = periods.map((p, k) => `<span class="cmp-legend-item">${periodTag(k)} ${periodTitle(p)}</span>`).join('');
+    out.innerHTML = `
+      ${isLine ? `<div class="cmp-legend">${legend}</div>` : ''}
+      <div class="cmp-grid ${!isLine && periods.length > 2 ? 'cmp-grid-wide' : ''}">${blocks.map((b) => b.html).join('')}</div>
+      <p class="caption">Évolution = chaque période par rapport à la précédente ; % = part dans le total de la période. Temps en zone FC : zones FC Intervals.icu regroupées (Z1 / Z2-Z3 / Z4 / Z5-Z7). Temps en zone de travail : allure pour la CAP, puissance pour le vélo (mêmes paliers que « Travail par zone »). « Autre (sans zone) » = temps des séances sans FC, sans allure / puissance exploitable ou d'un sport sans zone de travail (muscu, rando…) : les totaux de temps sont ainsi identiques d'une donnée à l'autre.</p>`;
+
+    blocks.forEach(({ m, slicesByPeriod, totals }) => (isLine ? drawCompareLine(m, slicesByPeriod, totals, periods) : drawComparePies(m, slicesByPeriod, totals)));
+  }
+
+  function drawComparePies(m, slicesByPeriod, totals) {
+    slicesByPeriod.forEach((slices, k) => {
+      const el = document.getElementById(`cmp-${m.key}-${k}`);
+      if (!el) return;
+      charts[`cmp-${m.key}-${k}`] = new Chart(el.getContext('2d'), {
+        type: 'pie',
+        data: {
+          labels: slices.map((x) => x.label),
+          datasets: [{ data: slices.map((x) => x.value), backgroundColor: slices.map((x) => x.color), borderWidth: 0 }],
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          plugins: {
+            legend: { display: false },
+            tooltip: { callbacks: { label: (ctx) => `${ctx.label} : ${m.fmt(ctx.raw)} (${sharePct(ctx.raw, totals[k])} %)` } },
+          },
+        },
+      });
+    });
+  }
+
+  /** Une courbe par sport / zone : valeur absolue sur chaque période, part de la période au survol. */
+  function drawCompareLine(m, slicesByPeriod, totals, periods) {
+    const el = document.getElementById(`cmp-${m.key}-line`);
+    if (!el) return;
+    const datasets = slicesByPeriod[0]
+      .map((s0, i) => ({
+        label: s0.label,
+        data: slicesByPeriod.map((sl) => sl[i].value),
+        borderColor: s0.color,
+        backgroundColor: s0.color,
+        borderWidth: 2.5,
+        pointRadius: 4,
+        pointHoverRadius: 6,
+        tension: 0.2,
+      }))
+      .filter((ds) => ds.data.some((v) => v > 0));
+    charts[`cmp-${m.key}-line`] = new Chart(el.getContext('2d'), {
+      type: 'line',
+      data: { labels: periods.map((_, k) => `P${k + 1}`), datasets },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        interaction: { mode: 'index', intersect: false },
+        plugins: {
+          legend: { labels: { color: '#d4d4d8' } },
+          tooltip: {
+            callbacks: {
+              title: (items) => {
+                const k = items.length ? items[0].dataIndex : 0;
+                return `P${k + 1} · ${formatFr(periods[k].start)} → ${formatFr(periods[k].end)}`;
+              },
+              label: (ctx) => `${ctx.dataset.label} : ${m.fmt(ctx.raw)} (${sharePct(ctx.raw, totals[ctx.dataIndex])} % de P${ctx.dataIndex + 1})`,
+            },
+          },
+        },
+        scales: {
+          x: { ticks: { color: '#8b8d98' }, grid: { color: 'rgba(255,255,255,0.06)' } },
+          y: {
+            beginAtZero: true,
+            ticks: { color: '#8b8d98', callback: (v) => m.fmt(Number(v)) },
+            grid: { color: 'rgba(255,255,255,0.06)' },
+          },
+        },
+      },
+    });
+  }
+
+  function renderCompareMetricFilters() {
+    const el = document.getElementById('cmp-metrics');
+    if (!el) return;
+    el.innerHTML = CMP_METRICS.map(
+      (m) => `<label class="chip-check"><input type="checkbox" value="${m.key}" ${cmpState.metrics.includes(m.key) ? 'checked' : ''}/><span>${escapeHtml(m.label)}</span></label>`
+    ).join('');
+    el.querySelectorAll('input[type="checkbox"]').forEach((cb) => {
+      cb.addEventListener('change', () => {
+        cmpState.metrics = [...el.querySelectorAll('input:checked')].map((x) => x.value);
+        saveCmpState();
+        renderCompareResults();
+      });
+    });
+  }
+
+  async function runCompare() {
+    const out = document.getElementById('cmp-results');
+    if (!out) return;
+    readPeriodInputs();
+    saveCmpState();
+    const invalid = cmpState.periods.findIndex((p) => !p.start || !p.end || p.start > p.end);
+    if (invalid >= 0) {
+      out.innerHTML = `<p class="alert alert-warning">Période ${invalid + 1} : la date de début doit être antérieure ou égale à la date de fin.</p>`;
+      return;
+    }
+    const seq = ++cmpSeq;
+    out.classList.add('is-loading');
+    if (!cmpData) out.innerHTML = '<p class="caption">Calcul de la comparaison…</p>';
+    try {
+      const base = currentParams();
+      const qs = new URLSearchParams({ athleteId: base.athleteId, periods: cmpState.periods.map((p) => `${p.start}_${p.end}`).join(',') });
+      if (base.token) qs.set('token', base.token);
+      const res = await fetch(`/api/dashboard/compare?${qs}`);
+      const body = await res.json().catch(() => ({ error: 'Erreur inconnue' }));
+      if (seq !== cmpSeq) return;
+      if (!res.ok) throw new Error(body.error || 'Erreur inconnue');
+      cmpData = body;
+      renderCompareResults();
+      updateCmpHint();
+    } catch (e) {
+      if (seq !== cmpSeq) return;
+      out.innerHTML = `<div class="alert alert-error">${escapeHtml(e.message)}</div>`;
+    } finally {
+      if (seq === cmpSeq) out.classList.remove('is-loading');
+    }
+  }
+
+  function setupCompare() {
+    const btn = document.getElementById('cmpRunBtn');
+    if (!btn) return;
+    cmpData = null; // nouvel athlète / nouveau rendu : données recalculées
+    btn.addEventListener('click', runCompare);
+    document.getElementById('cmpAddBtn').addEventListener('click', addPeriod);
+    document.getElementById('cmpModeBtn').addEventListener('click', () => {
+      cmpState.mode = cmpState.mode === 'line' ? 'pie' : 'line';
+      saveCmpState();
+      updateModeButton();
+      renderCompareResults();
+    });
+    updateModeButton();
+    renderPeriodInputs();
+    renderCompareMetricFilters();
+    // Calcul lancé seulement au clic sur « Comparer » (requêtes Intervals.icu coûteuses).
+    document.getElementById('cmp-results').innerHTML = '<p class="caption">Choisis les périodes puis clique sur « Comparer ».</p>';
+    document.getElementById('cmp-periods').addEventListener('change', updateCmpHint);
+  }
+
+  /** Signale que les dates affichées ne correspondent plus au dernier calcul. */
+  function updateCmpHint() {
+    const hint = document.getElementById('cmp-hint');
+    if (!hint) return;
+    readPeriodInputs();
+    const shown = cmpData ? cmpData.periods.map((p) => `${p.start}_${p.end}`).join(',') : null;
+    const wanted = cmpState.periods.map((p) => `${p.start}_${p.end}`).join(',');
+    hint.style.display = shown && shown !== wanted ? '' : 'none';
+  }
+
+  // ------------------------------------------------------------
   // Rendu global
   // ------------------------------------------------------------
+  let lazyObserver = null;
+
+  /** Exécute `fn` quand la carte qui contient `canvasId` arrive à moins d'un écran de la zone visible. */
+  function lazyRender(canvasId, fn) {
+    const canvas = document.getElementById(canvasId);
+    const card = canvas && (canvas.closest('.card') || canvas);
+    if (!card || !('IntersectionObserver' in window)) {
+      fn();
+      return;
+    }
+    if (!lazyObserver) {
+      lazyObserver = new IntersectionObserver(
+        (entries) => {
+          entries.forEach((entry) => {
+            if (!entry.isIntersecting) return;
+            lazyObserver.unobserve(entry.target);
+            const pending = entry.target.__lazyRender || [];
+            entry.target.__lazyRender = null;
+            pending.forEach((f) => f());
+          });
+        },
+        { rootMargin: '100% 0px' }
+      );
+    }
+    (card.__lazyRender = card.__lazyRender || []).push(fn);
+    lazyObserver.observe(card);
+  }
+
   function render(data, isInitial) {
+    // Nouveau rendu : les graphiques et rendus différés de l'ancien contenu sont abandonnés.
+    if (lazyObserver) {
+      lazyObserver.disconnect();
+      lazyObserver = null;
+    }
+    Object.keys(charts).forEach(destroyChart);
     if (data.empty) {
       els.content.innerHTML = `<div class="alert alert-warning">${data.message}</div>`;
       return;
@@ -1433,11 +1985,13 @@
       <div class="grid-2">
         <div class="card">
           <h3 class="card-title">CAP — Km, D+ et heures hebdomadaires</h3>
+          <div class="checkbox-group" id="cap-toggles"></div>
           <div class="chart-wrap"><canvas id="chart-cap"></canvas></div>
           <p class="alert alert-info" id="cap-empty" style="display:none;">Aucune activité CAP sur la période sélectionnée.</p>
         </div>
         <div class="card">
           <h3 class="card-title">Vélo — Km, D+, heures et kJ hebdomadaires</h3>
+          <div class="checkbox-group" id="bike-toggles"></div>
           <div class="chart-wrap"><canvas id="chart-bike"></canvas></div>
           <p class="alert alert-info" id="bike-empty" style="display:none;">Aucune activité vélo sur la période sélectionnée.</p>
         </div>
@@ -1468,19 +2022,24 @@
         <p class="caption">Vélo : puissance normalisée / FC moyenne (axe gauche). CAP : VAP / FC moyenne (axe droit). Une hausse à intensité comparable traduit une meilleure efficacité aérobie.</p>
       </div>
 
+      ${renderCompareCard()}
+
       <hr class="sep" />
       <p class="caption">Foster = icu_rpe × moving_time (minutes).</p>
     `;
 
-    renderDailyAcwrChart(data);
-    renderTrimpChart(data);
-    renderHrZoneChart(data);
-    renderCombinedZoneChart(data);
-    renderCapChart(data);
-    renderBikeChart(data);
-    renderEfficiencyChart(data);
-    renderWellnessChart(data);
-    renderAcwrChart(data);
+    // Graphiques dessinés quand leur carte approche de l'écran (et non tous d'un coup) : sur
+    // téléphone, seuls les premiers sont calculés au chargement.
+    lazyRender('chart-acwr', () => renderAcwrChart(data));
+    lazyRender('chart-daily-acwr', () => renderDailyAcwrChart(data));
+    lazyRender('chart-trimp', () => renderTrimpChart(data));
+    lazyRender('chart-wellness', () => renderWellnessChart(data));
+    lazyRender('chart-cap', () => renderCapChart(data));
+    lazyRender('chart-bike', () => renderBikeChart(data));
+    lazyRender('chart-hrzone', () => renderHrZoneChart(data));
+    lazyRender('chart-combined', () => renderCombinedZoneChart(data));
+    lazyRender('chart-ef', () => renderEfficiencyChart(data));
+    setupCompare();
 
     if (els.toggleNotesBtn) {
       notesCount = data.notes ? data.notes.length : 0;

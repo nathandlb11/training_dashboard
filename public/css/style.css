@@ -596,6 +596,7 @@ hr.sep { border: none; border-top: 1px solid var(--border-soft); margin: 32px 0;
 
 .mcal-week-block { margin-bottom: 10px; }
 .mcal-week-actions { padding: 8px 10px; background: var(--panel); border: 1px solid var(--border); border-bottom: none; border-radius: 8px 8px 0 0; transition: border-color 0.3s, box-shadow 0.3s; }
+.mcal-week-past { opacity: 0.8; }
 .mcal-week-actions.flash { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(255,107,53,0.3); }
 .mcal-week-actions + .mcal-week { margin-top: 0; border: 1px solid var(--border); border-top: none; border-radius: 0 0 8px 8px; padding: 4px; }
 .mcal-week { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px; margin-bottom: 4px; }
@@ -1369,3 +1370,48 @@ main,
   padding-right: max(var(--page-gutter), env(safe-area-inset-right));
 }
 .planning-main { padding-left: 0; padding-right: 0; }
+
+/* ---------- Comparateur de périodes ---------- */
+.cmp-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.cmp-periods { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px 22px; margin-bottom: 10px; }
+.cmp-period { display: flex; align-items: flex-end; gap: 10px; flex-wrap: wrap; }
+.cmp-period .field { margin-bottom: 0; min-width: 140px; }
+.cmp-period > .cmp-tag { align-self: center; margin-top: 18px; }
+.cmp-remove { padding: 6px 10px; line-height: 1; font-size: 1rem; }
+.cmp-actions { display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 14px; }
+.cmp-tag {
+  display: inline-block; font-size: 0.72rem; font-weight: 700; padding: 3px 8px; border-radius: 999px; letter-spacing: 0.02em;
+  color: var(--tag-color); background: color-mix(in srgb, var(--tag-color) 18%, transparent);
+}
+.cmp-filter-label { font-size: 0.74rem; color: var(--text-dim); text-transform: uppercase; letter-spacing: 0.04em; font-weight: 600; margin-bottom: 6px; }
+#cmp-results.is-loading { opacity: 0.45; pointer-events: none; transition: opacity 0.15s; }
+.cmp-legend { display: flex; flex-wrap: wrap; gap: 6px 16px; margin: 4px 0 10px; font-size: 0.8rem; color: var(--text-dim); }
+.cmp-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; margin-top: 6px; }
+.cmp-grid-wide { grid-template-columns: 1fr; }
+.cmp-block { border: 1px solid var(--border); border-radius: 10px; padding: 12px; min-width: 0; }
+.cmp-block-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+.cmp-block-head h4 { margin: 0; font-size: 0.95rem; }
+.cmp-pies { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
+.cmp-pie { display: flex; flex-direction: column; align-items: center; gap: 6px; min-width: 0; }
+.cmp-pie-title { font-size: 0.78rem; color: var(--text-dim); text-align: center; }
+.cmp-pie-wrap { position: relative; width: 100%; height: 170px; }
+.cmp-line-wrap { position: relative; height: 260px; }
+.cmp-empty { height: 100%; display: flex; align-items: center; justify-content: center; color: var(--text-faint); font-size: 0.82rem; }
+.cmp-total { font-weight: 700; font-size: 1rem; display: flex; align-items: center; gap: 6px; }
+.cmp-table-wrap { overflow-x: auto; margin-top: 10px; }
+.cmp-table { width: 100%; border-collapse: collapse; font-size: 0.8rem; }
+.cmp-table th { text-align: left; color: var(--text-dim); font-weight: 600; padding: 4px 6px; border-bottom: 1px solid var(--border); }
+.cmp-table td { padding: 4px 6px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+.cmp-table tr:last-child td { border-bottom: none; }
+.cmp-total-row td { font-weight: 700; }
+.cmp-table .pill { padding: 1px 6px; font-size: 0.7rem; }
+.cmp-swatch { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 6px; vertical-align: middle; }
+.cmp-pct { color: var(--text-faint); font-size: 0.74rem; margin-left: 2px; }
+@media (max-width: 900px) {
+  .cmp-grid { grid-template-columns: 1fr; }
+}
+@media (max-width: 480px) {
+  .cmp-pie-wrap { height: 130px; }
+  .cmp-line-wrap { height: 220px; }
+  .cmp-table td, .cmp-table th { padding: 3px 4px; }
+}

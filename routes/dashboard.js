@@ -1,7 +1,7 @@
 'use strict';
 
 const express = require('express');
-const { buildDashboardData, buildWeekWidgetData } = require('../src/dashboardData');
+const { buildDashboardData, buildCompareData, buildWeekWidgetData } = require('../src/dashboardData');
 const { getAthleteOptions } = require('../src/athletes');
 const { addDaysIso, todayIso } = require('../src/dateUtils');
 const { fetchIntervalsEvents } = require('../src/intervalsApi');
@@ -98,6 +98,34 @@ router.get('/api/widget-data', requireWidgetToken, async (req, res) => {
 
   try {
     res.json(await buildWeekWidgetData({ apiKey, athleteId: req.query.athleteId || '0' }));
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+// Comparateur de périodes : ?periods=AAAA-MM-JJ_AAAA-MM-JJ,AAAA-MM-JJ_AAAA-MM-JJ,... (2 à 8 périodes).
+const COMPARE_MAX_PERIODS = 8;
+router.get('/api/dashboard/compare', requireWidgetToken, async (req, res) => {
+  const apiKey = getApiKey(req);
+  if (!apiKey) return res.status(400).json({ error: 'Clé API Intervals.icu manquante.' });
+
+  const iso = /^\d{4}-\d{2}-\d{2}$/;
+  const periods = String(req.query.periods || '')
+    .split(',')
+    .filter(Boolean)
+    .map((p) => {
+      const [start, end] = p.split('_');
+      return { start, end };
+    });
+  if (periods.length < 2 || periods.length > COMPARE_MAX_PERIODS) {
+    return res.status(400).json({ error: `Il faut entre 2 et ${COMPARE_MAX_PERIODS} périodes à comparer.` });
+  }
+  if (periods.some((p) => !iso.test(p.start || '') || !iso.test(p.end || '') || p.start > p.end)) {
+    return res.status(400).json({ error: 'Périodes invalides : chaque période doit avoir un début antérieur ou égal à sa fin.' });
+  }
+
+  try {
+    res.json(await buildCompareData({ apiKey, athleteId: req.query.athleteId || '0', periods }));
   } catch (e) {
     res.status(500).json({ error: e.message });
   }

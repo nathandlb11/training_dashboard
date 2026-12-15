@@ -46,7 +46,7 @@
   <script>
     window.__BOOTSTRAP__ = <%- JSON.stringify({ params, data: bootstrapData, widgetToken: typeof widgetToken !== 'undefined' ? widgetToken : '' }) %>;
   </script>
-  <script src="/vendor/format.js"></script>
-  <script src="/js/dashboard.js"></script>
+  <script defer src="/vendor/format.js?v=<%= assetV %>"></script>
+  <script defer src="/js/dashboard.js?v=<%= assetV %>"></script>
 </body>
 </html>

@@ -3,12 +3,12 @@
   'use strict';
   // ------------------------------------------------------------
   // Cohérence de la charge de qualité planifiée (pastilles au-dessus des barres)
-  //   Qualité pondérée = zone grise × 0,5 + sub-seuil × 1 + VO2 × 2 (minutes), rapportée au temps total brut.
+  //   Qualité pondérée = sub-seuil × 1 + VO2 × 2 (minutes ; zone grise non comptée), rapportée au temps total brut.
   //   Règle 1 : 15 % ≤ qualité ≤ 25 %.
   //   Règle 2 : qualité ≤ moyenne de la qualité des 4 semaines précédentes + 5 points.
   // Zones attendues dans l'ordre EF / zone grise / sub-seuil / VO2.
   // ------------------------------------------------------------
-  const QUALITY_WEIGHTS = [0, 0.5, 1, 2];
+  const QUALITY_WEIGHTS = [0, 0, 1, 2];
   const QUALITY_MIN_PCT = 15;
   const QUALITY_MAX_PCT = 25;
   const QUALITY_MAX_JUMP_PTS = 5;
@@ -22,7 +22,7 @@
     return d.toISOString().slice(0, 10);
   }
 
-  /** Minutes de qualité pondérées (grise ×0,5, sub-seuil ×1, VO2 ×2) d'un tableau [EF, grise, sub-seuil, VO2]. */
+  /** Minutes de qualité pondérées (sub-seuil ×1, VO2 ×2 ; zone grise non comptée) d'un tableau [EF, grise, sub-seuil, VO2]. */
   function weightedQuality(minutes) {
     return (minutes || []).reduce((t, v, i) => t + (v || 0) * (QUALITY_WEIGHTS[i] || 0), 0);
   }

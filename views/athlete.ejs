@@ -143,8 +143,8 @@
       <script>
         window.__ATHLETE_BOOTSTRAP__ = <%- JSON.stringify({ athleteId }) %>;
       </script>
-      <script src="/vendor/athleteCalc.js"></script>
-      <script src="/js/athlete.js?v=<%= Date.now() %>"></script>
+      <script defer src="/vendor/athleteCalc.js?v=<%= assetV %>"></script>
+      <script defer src="/js/athlete.js?v=<%= assetV %>"></script>
     <% } %>
   </main>
 </body>

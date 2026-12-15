@@ -3,8 +3,10 @@
 require('dotenv').config();
 
 const crypto = require('crypto');
+const fs = require('fs');
 const path = require('path');
 const express = require('express');
+const compression = require('compression');
 
 const dashboardRoutes = require('./routes/dashboard');
 const planningRoutes = require('./routes/planning');
@@ -18,9 +20,39 @@ app.set('trust proxy', 1);
 app.set('view engine', 'ejs');
 app.set('views', path.join(__dirname, 'views'));
 
-app.use(express.static(path.join(__dirname, 'public')));
+// Réponses compressées (gzip) : HTML, JSON, JS et CSS pèsent 3 à 5 fois moins sur le réseau mobile.
+app.use(compression());
+
+// Version des fichiers statiques (empreinte de leur contenu, calculée au démarrage) : les vues
+// ajoutent ?v=<version> aux JS/CSS, que le navigateur garde alors en cache un an sans revalider.
+// Une nouvelle version des fichiers change l'empreinte, donc l'URL : jamais de fichier périmé.
+const PUBLIC_DIR = path.join(__dirname, 'public');
+const VENDOR_DIR = path.join(__dirname, 'src');
+const ASSET_VERSION = (() => {
+  const hash = crypto.createHash('sha1');
+  const walk = (dir) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else if (/\.(js|css|json)$/.test(entry.name)) hash.update(entry.name).update(fs.readFileSync(full));
+    }
+  };
+  try {
+    walk(PUBLIC_DIR);
+    walk(VENDOR_DIR);
+  } catch (e) {
+    return String(Date.now());
+  }
+  return hash.digest('hex').slice(0, 10);
+})();
+
+const immutableStatic = { maxAge: '365d', immutable: true };
+const versioned = (handler) => (req, res, next) => (req.query.v ? handler(req, res, next) : next());
+app.use(versioned(express.static(PUBLIC_DIR, immutableStatic)));
+app.use(express.static(PUBLIC_DIR));
 // Expose les modules de calcul partagés (UMD) au navigateur (session builder, plan builder…)
-app.use('/vendor', express.static(path.join(__dirname, 'src')));
+app.use('/vendor', versioned(express.static(VENDOR_DIR, immutableStatic)));
+app.use('/vendor', express.static(VENDOR_DIR));
 app.use(express.urlencoded({ extended: false }));
 
 const SESSION_COOKIE = 'dash_session';
@@ -32,6 +64,7 @@ function authConfigured() {
 
 app.use((req, res, next) => {
   res.locals.currentPath = req.path;
+  res.locals.assetV = ASSET_VERSION;
   res.locals.dashboardAuthEnabled = authConfigured();
   next();
 });
