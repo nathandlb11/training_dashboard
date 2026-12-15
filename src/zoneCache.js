@@ -5,6 +5,7 @@
  * pour chaque activité à partir de ses flux. Ces résultats ne changent pas tant que la référence
  * (seuil, FTP) reste la même — elle fait partie de la clé —, mais coûtent 1 à 2 appels Intervals.icu
  * par activité : sans ce cache, chaque redémarrage du serveur refaisait ~200 appels (≈ 13 s).
+ * Sert aussi aux traces GPS simplifiées de l'onglet Carte (heatmapData.js).
  * La clé API n'est jamais écrite sur le disque : seule une empreinte (SHA-256 tronqué) l'est.
  *
  * Deux niveaux : ce fichier (propre à l'instance, perdu sur Vercel à chaque démarrage à froid) et le

@@ -271,6 +271,25 @@ async function fetchActivityStreams(apiKey, activityId, types) {
   return byType;
 }
 
+/** Trace GPS d'une activité. Flux particulier : latitudes dans `data`, longitudes dans `data2`.
+ * Non mise en cache ici : voir heatmapData.js, qui garde la version simplifiée. */
+async function fetchActivityTrack(apiKey, activityId) {
+  const result = await intervalsApiRequest('GET', `/activity/${activityId}/streams.json`, apiKey, {
+    params: { types: 'latlng' },
+  });
+  const st = (Array.isArray(result) ? result : []).find((s) => s && s.type === 'latlng');
+  return { lat: (st && st.data) || [], lng: (st && st.data2) || [] };
+}
+
+/** Liste allégée des activités (quelques champs au lieu de ~185) : permet de lire tout l'historique. */
+function fetchGpsActivities(apiKey, oldest, newest, athleteId = '0') {
+  return cachedRead(apiKey, ['gps-activities', apiKey, oldest, newest, athleteId], TTL.activities, () =>
+    intervalsApiRequest('GET', `/athlete/${encodeURIComponent(athleteId)}/activities`, apiKey, {
+      params: { oldest, newest, fields: 'id,type,name,start_date_local,distance,stream_types,trainer' },
+    })
+  );
+}
+
 /** Récupère le profil de l'athlète (contient notamment `icu_weight`, en kg). */
 function fetchAthleteProfile(apiKey, athleteId = '0') {
   return cachedRead(apiKey, ['athlete-profile', apiKey, athleteId], TTL.profile, () =>
@@ -301,6 +320,8 @@ module.exports = {
   updateSportSettings,
   fetchActivityIntervals,
   fetchActivityStreams,
+  fetchActivityTrack,
+  fetchGpsActivities,
   fetchAthleteProfile,
   fetchWellness,
 };

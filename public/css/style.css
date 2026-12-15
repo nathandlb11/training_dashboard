@@ -1415,3 +1415,76 @@ main,
   .cmp-line-wrap { height: 220px; }
   .cmp-table td, .cmp-table th { padding: 3px 4px; }
 }
+
+/* ── Onglet Carte (heatmap GPS) ───────────────────────────────── */
+/* Par sport : 1 passage (--sport) -> nombreux passages (--sport-hot). Mêmes valeurs que RAMPS dans map.js. */
+.sport-ride { --sport: #d95926; --sport-hot: #ffe3d3; }
+.sport-run { --sport: #3987e5; --sport-hot: #dcebff; }
+.sport-trail { --sport: #199e70; --sport-hot: #cffbe8; }
+[data-theme="light"] .map-page:not(.map-satellite) .sport-ride { --sport: #eb6834; --sport-hot: #6b1f00; }
+[data-theme="light"] .map-page:not(.map-satellite) .sport-run { --sport: #2a78d6; --sport-hot: #08264d; }
+[data-theme="light"] .map-page:not(.map-satellite) .sport-trail { --sport: #1baf7a; --sport-hot: #003d28; }
+.map-page { padding-bottom: 32px; }
+.map-page .chip-check input:checked + span::before { background: var(--sport); }
+.map-frame { position: relative; isolation: isolate; border: 1px solid var(--border); border-radius: var(--radius-lg); overflow: hidden; }
+#map { height: max(380px, calc(100vh - 270px)); background: var(--panel-2); font-family: inherit; }
+.map-page .leaflet-tile-pane { filter: invert(1) grayscale(1) brightness(0.75) contrast(0.9); }
+[data-theme="light"] .map-page .leaflet-tile-pane { filter: grayscale(1) brightness(1.04) contrast(0.8); }
+/* Satellite : image légèrement assombrie pour faire ressortir les traces */
+.map-page.map-satellite .leaflet-tile-pane { filter: none; }
+.map-page.map-satellite .leaflet-layer:not(.map-labels) { filter: brightness(0.7) saturate(0.8); }
+.map-page .athlete-toolbar select { padding: 6px 10px; }
+@media (min-width: 641px) { .map-page .athlete-toolbar select { font-size: 0.84rem; } }
+.map-progress { position: absolute; inset: 0 0 auto; height: 3px; z-index: 1000; }
+.map-progress span { display: block; height: 100%; width: 0; background: var(--accent); transition: width 0.3s; }
+.map-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 18px; margin-top: 10px; font-size: 0.8rem; color: var(--text-dim); }
+.map-legend .caption { margin: 0; font-size: 0.8rem; }
+.map-ramp { display: inline-flex; align-items: center; gap: 8px; }
+.map-ramp i { width: 54px; height: 6px; border-radius: 3px; background: linear-gradient(90deg, var(--sport), var(--sport-hot)); }
+.map-page .leaflet-popup-content-wrapper, .map-page .leaflet-popup-tip { background: var(--panel); color: var(--text); }
+.map-page .leaflet-bar a { background: var(--panel); color: var(--text); border-color: var(--border); }
+.map-page .leaflet-container .leaflet-control-attribution { background: color-mix(in srgb, var(--panel) 80%, transparent); color: var(--text-dim); }
+.map-page .leaflet-control-attribution a { color: var(--text-dim); }
+.map-popup-title { margin: 0 0 8px !important; font-weight: 600; }
+.map-popup { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; font-size: 0.78rem; }
+
+/* Générateur de parcours (sous la carte) */
+.route-section { margin: 20px 0 0; }
+.route-start-row, .route-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; }
+.route-start-row .caption { margin: 0; }
+.route-start-row button.active { border-color: var(--accent); color: var(--text); }
+.route-label { font-size: 0.74rem; color: var(--text-dim); text-transform: uppercase; letter-spacing: 0.04em; font-weight: 600; }
+.route-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 14px; margin: 16px 0; }
+.route-fields .field { min-width: 0; margin: 0; }
+.route-fields .field input, .route-fields .field select { width: 100%; }
+.route-fields input:disabled { opacity: 0.45; }
+.route-actions { justify-content: space-between; margin-bottom: 14px; }
+.route-progress { height: 3px; border-radius: 2px; background: var(--panel-3); overflow: hidden; margin-bottom: 12px; }
+.route-progress span { display: block; height: 100%; width: 0; background: var(--accent); transition: width 0.4s; }
+.route-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 12px; }
+.route-card { display: flex; flex-direction: column; gap: 10px; padding: 14px; border: 1px solid var(--border); border-radius: var(--radius); cursor: pointer; }
+.route-card:hover { border-color: var(--border-strong); }
+.route-card.selected { border-color: #e24d8b; box-shadow: 0 0 0 1px #e24d8b inset; }
+.route-card .route-card-title, [data-theme="light"] .route-card .route-card-title { background: none; border: 0; box-shadow: none; padding: 0; min-height: 0; text-align: left; color: var(--text); font-size: 0.95rem; }
+.route-card dl { margin: 0; display: grid; gap: 4px; font-size: 0.82rem; }
+.route-card dl > div { display: flex; justify-content: space-between; gap: 10px; }
+.route-card dt { color: var(--text-dim); }
+.route-card dd { margin: 0; text-align: right; font-weight: 600; font-variant-numeric: tabular-nums; }
+.route-card dd span { display: block; font-size: 0.7rem; font-weight: 400; color: var(--text-dim); }
+.route-card dd span.route-gap-off { color: var(--orange); }
+.route-card .route-download { margin-top: auto; }
+.route-profile { position: relative; height: 190px; margin: 16px 0 12px; }
+.route-start { border-radius: 50%; background: #e24d8b; border: 3px solid #fff; box-shadow: 0 1px 5px rgba(0, 0, 0, 0.6); }
+#map.picking { cursor: crosshair; }
+#map.has-route canvas.leaflet-zoom-hide { opacity: 0.4; }
+@media (max-width: 640px) {
+  .route-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+  .route-actions > * { width: 100%; }
+  #routeMode button { flex: 1; padding-left: 6px; padding-right: 6px; }
+}
+
+/* Barre de navigation à 4 onglets : sans icônes sur téléphone, pour tenir sur la largeur */
+@media (max-width: 640px) {
+  .topbar .tab { padding-left: 6px; padding-right: 6px; }
+  .topbar .tab svg { display: none; }
+}

@@ -107,6 +107,34 @@ seul cache local.
 - Temps par zone calculés depuis les flux : conservés 90 jours. Une sortie n'est
   téléchargée qu'une seule fois.
 
+## Onglet Carte (heatmap GPS)
+
+`/map` superpose les traces des sorties extérieures à vélo, en course et en trail :
+plus une route est fréquentée, plus sa couleur est intense. Filtres par sport et par
+période ; un clic sur une trace liste les sorties qui y passent.
+
+- Chaque trace coûte un appel Intervals.icu : le premier affichage est long, puis les
+  traces simplifiées restent en cache (fichier temporaire 30 jours, Redis 90 jours,
+  navigateur 7 jours). Sur Vercel, Redis est donc vivement conseillé.
+- Les traces révèlent le domicile. Sur Vercel, la carte reste désactivée tant que
+  `DASHBOARD_USER` et `DASHBOARD_PASS` ne sont pas définis. L'option « Masquer départs
+  et arrivées » retire 300 m à chaque bout à l'affichage seulement (utile pour une
+  capture d'écran) : le navigateur reçoit toujours la trace complète.
+- Fond de carte au choix : plan (OpenStreetMap) ou satellite (Esri World Imagery). Les sorties virtuelles sont exclues.
+
+### Générateur de parcours vélo
+
+Sous la carte : choisis un départ, une durée ou une distance, et si besoin un D+, une
+puissance moyenne, une direction. L'appli propose jusqu'à trois boucles, avec profil
+d'altitude et export GPX. « Routes connues » favorise les routes déjà faites à vélo,
+« Nouvelles routes » les évite.
+
+- Itinéraires : service public gratuit [BRouter](https://brouter.de), appelé par le
+  navigateur (12 à 21 appels par recherche). Il reçoit le départ et les points de passage.
+- Durée estimée par un bilan d'énergie calé sur les sorties route des 12 derniers mois
+  avec capteur de puissance (au moins 3, sinon modèle générique).
+- Les cibles sont approchées, pas garanties : l'écart est affiché sur chaque parcours.
+
 ## Widget iPhone « Semaine »
 
 [`ios-widget/Semaine-Widget.js`](ios-widget/Semaine-Widget.js) est un script pour
@@ -133,11 +161,14 @@ fonctionner indépendamment via leur propre token en query string.
 server.js                 point d'entrée Express
 routes/
   dashboard.js             page /dashboard + API JSON /api/dashboard-data
+  map.js                     page /map + API JSON (sorties GPS, traces)
   planning.js               page /planning + API JSON (calendrier, envoi, chronique)
 src/
   intervalsApi.js           client HTTP Intervals.icu (+ cache mémoire 5 min)
   calculations.js           port des calculs pandas : charge Foster, ACWR, prévisionnel
   dashboardData.js          composition des données du dashboard pour l'API JSON
+  routeCalc.js               générateur de parcours : modèle puissance / durée, boucles, GPX (UMD)
+  heatmapData.js             traces GPS simplifiées et encodées pour la carte
   athletes.js                liste des athlètes (compte coach)
   planningData.js            charge chronique + calendrier planifié
   aiPlanner.js               proposition de semaine via IA (Claude, aide planif)

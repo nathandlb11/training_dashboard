@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <%- include('partials/head', { pageTitle: 'Carte — Training Load Dashboard' }) %>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css" />
+</head>
+<body>
+  <%- include('partials/nav') %>
+
+  <main class="athlete-page map-page">
+    <% if (apiKeyMissing) { %>
+      <div class="alert alert-info" style="margin-top:20px;">
+        Renseigne <code>INTERVALS_API_KEY</code> dans le fichier <code>.env</code> à la racine du projet, puis redémarre le serveur.
+      </div>
+    <% } else if (locked) { %>
+      <div class="alert alert-warning" style="margin-top:20px;">
+        Les traces GPS révèlent ton domicile : la carte reste désactivée tant que l'appli est en ligne sans connexion.
+        Définis <code>DASHBOARD_USER</code> et <code>DASHBOARD_PASS</code> dans les variables d'environnement pour l'activer.
+      </div>
+    <% } else { %>
+      <% if (error) { %><div class="alert alert-error" style="margin-top:12px;"><%= error %></div><% } %>
+
+      <div class="athlete-head">
+        <div>
+          <h2 class="athlete-title">Carte</h2>
+          <p class="caption" id="mapStats" style="margin:2px 0 0;" aria-live="polite">Chargement des sorties…</p>
+        </div>
+        <div class="athlete-inline">
+          <button type="button" class="btn-ghost btn-sm" id="fitMain">Zone principale</button>
+          <button type="button" class="btn-ghost btn-sm" id="fitAll">Tout voir</button>
+        </div>
+      </div>
+
+      <div class="athlete-toolbar">
+        <div class="athlete-inline" id="sportFilters">
+          <label class="chip-check sport-ride"><input type="checkbox" value="ride" checked /><span>Vélo</span></label>
+          <label class="chip-check sport-run"><input type="checkbox" value="run" checked /><span>Course</span></label>
+          <label class="chip-check sport-trail"><input type="checkbox" value="trail" checked /><span>Trail</span></label>
+        </div>
+        <select id="mapPeriod" aria-label="Période">
+          <option value="all">Tout l'historique</option>
+          <option value="30">30 derniers jours</option>
+          <option value="90">3 derniers mois</option>
+          <option value="365">12 derniers mois</option>
+        </select>
+        <div class="segmented" id="basemapSwitch" role="group" aria-label="Fond de carte">
+          <button type="button" class="active" data-base="plan">Plan</button>
+          <button type="button" data-base="satellite">Satellite</button>
+        </div>
+        <label class="switch" title="Retire les 300 premiers et 300 derniers mètres de chaque sortie">
+          <input type="checkbox" id="mapPrivacy" checked /><span class="switch-track"></span><span>Masquer départs et arrivées</span>
+        </label>
+      </div>
+
+      <div id="mapError" class="alert alert-error" style="display:none;"></div>
+      <div class="map-frame">
+        <div id="map"></div>
+        <div class="map-progress" id="mapProgress"><span></span></div>
+      </div>
+      <div class="map-legend">
+        <span class="map-ramp sport-ride"><i></i>Vélo</span>
+        <span class="map-ramp sport-run"><i></i>Course</span>
+        <span class="map-ramp sport-trail"><i></i>Trail</span>
+        <span class="caption">1 passage → nombreux passages. Clique sur une trace pour voir les sorties.</span>
+      </div>
+
+      <section class="card route-section">
+        <h3 class="card-title">Générateur de parcours vélo</h3>
+        <form id="routeForm" novalidate>
+          <div class="route-start-row">
+            <span class="route-label">Départ</span>
+            <button type="button" class="btn-ghost btn-sm" id="routePick">Choisir sur la carte</button>
+            <button type="button" class="btn-ghost btn-sm" id="routeUsual">Départ habituel</button>
+            <button type="button" class="btn-ghost btn-sm" id="routeLocate">Ma position</button>
+            <span class="caption" id="routeStartLabel" aria-live="polite">Aucun départ choisi</span>
+          </div>
+
+          <div class="route-fields">
+            <div class="field"><label for="routeDuration">Durée</label>
+              <input type="text" id="routeDuration" placeholder="ex. 2h30" autocomplete="off" />
+              <span class="field-hint">2h30, ou 90 (minutes)</span></div>
+            <div class="field"><label for="routeDistance">Distance (km)</label>
+              <input type="number" id="routeDistance" min="3" max="300" step="1" placeholder="ex. 60" />
+              <span class="field-hint">Durée ou distance, au choix</span></div>
+            <div class="field"><label for="routeAscent">D+ (m)</label>
+              <input type="number" id="routeAscent" min="0" max="8000" step="50" placeholder="libre" />
+              <span class="field-hint">Vide : peu importe</span></div>
+            <div class="field"><label for="routePower">Puissance moy. (W)</label>
+              <input type="number" id="routePower" min="50" max="500" step="5" placeholder="ex. 170" />
+              <span class="field-hint" id="routePowerHint">Sert à estimer la durée</span></div>
+            <div class="field"><label for="routeBike">Type de routes</label>
+              <select id="routeBike">
+                <option value="lowtraffic">Route, peu de trafic</option>
+                <option value="road">Route, plus direct</option>
+                <option value="gravel">Gravel</option>
+                <option value="mtb">VTT</option>
+              </select></div>
+            <div class="field"><label for="routeBearing">Direction</label>
+              <select id="routeBearing">
+                <option value="">Peu importe</option>
+                <option value="0">Nord</option><option value="45">Nord-est</option>
+                <option value="90">Est</option><option value="135">Sud-est</option>
+                <option value="180">Sud</option><option value="225">Sud-ouest</option>
+                <option value="270">Ouest</option><option value="315">Nord-ouest</option>
+              </select></div>
+          </div>
+
+          <div class="route-actions">
+            <div class="segmented" id="routeMode" role="group" aria-label="Routes connues ou nouvelles">
+              <button type="button" data-mode="known" aria-pressed="false">Routes connues</button>
+              <button type="button" class="active" data-mode="any" aria-pressed="true">Peu importe</button>
+              <button type="button" data-mode="new" aria-pressed="false">Nouvelles routes</button>
+            </div>
+            <button type="submit" id="routeSubmit">Générer des parcours</button>
+          </div>
+        </form>
+
+        <div class="route-progress" id="routeProgress" style="display:none;"><span></span></div>
+        <div id="routeMessage" style="display:none;" role="status"></div>
+
+        <div id="routeResults" style="display:none;">
+          <div class="route-cards" id="routeCards"></div>
+          <div class="route-profile"><canvas id="routeProfile" role="img" aria-label="Profil d'altitude du parcours sélectionné"></canvas></div>
+          <button type="button" class="btn-ghost btn-sm" id="routeClear">Effacer les parcours</button>
+        </div>
+
+        <p class="caption"><span id="routeRider"></span>
+          Itinéraires calculés par <a href="https://brouter.de" target="_blank" rel="noopener">BRouter</a> (données OpenStreetMap) :
+          le départ et les points de passage lui sont envoyés. Vérifie le tracé avant de partir.</p>
+      </section>
+
+      <script>
+        window.__MAP_BOOTSTRAP__ = <%- JSON.stringify({ athleteId }).replace(/</g, '\\u003c') %>;
+      </script>
+      <script defer src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js"></script>
+      <script defer src="/vendor/format.js?v=<%= assetV %>"></script>
+      <script defer src="/vendor/routeCalc.js?v=<%= assetV %>"></script>
+      <script defer src="/js/map.js?v=<%= assetV %>"></script>
+      <script defer src="/js/route-generator.js?v=<%= assetV %>"></script>
+    <% } %>
+  </main>
+</body>
+</html>
