@@ -12,6 +12,7 @@ const dashboardRoutes = require('./routes/dashboard');
 const planningRoutes = require('./routes/planning');
 const athleteRoutes = require('./routes/athlete');
 const mapRoutes = require('./routes/map');
+const { accounts, sessionFor, accountOf, athleteGuard } = require('./src/access');
 
 const app = express();
 
@@ -59,9 +60,7 @@ app.use(express.urlencoded({ extended: false }));
 const SESSION_COOKIE = 'dash_session';
 const SESSION_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
 
-function authConfigured() {
-  return Boolean(process.env.DASHBOARD_USER && process.env.DASHBOARD_PASS);
-}
+const authConfigured = () => accounts().length > 0;
 
 app.use((req, res, next) => {
   res.locals.currentPath = req.path;
@@ -116,11 +115,16 @@ function parseCookies(req) {
   return out;
 }
 
-function requireDashboardAuth(req, res, next) {
-  if (!authConfigured()) return next();
+// Compte connecté. Un compte athlète ne voit que ses données : l'athlète demandé est toujours le sien.
+app.use((req, res, next) => {
+  req.account = authConfigured() ? accountOf(verifySession(parseCookies(req)[SESSION_COOKIE])) : null;
+  res.locals.readOnly = Boolean(req.account && req.account.role === 'athlete');
+  if (res.locals.readOnly) req.query.athleteId = req.account.athleteId;
+  next();
+});
 
-  const payload = verifySession(parseCookies(req)[SESSION_COOKIE]);
-  if (payload && payload.u === process.env.DASHBOARD_USER) return next();
+function requireDashboardAuth(req, res, next) {
+  if (!authConfigured() || req.account) return next();
 
   const nextUrl = encodeURIComponent(req.originalUrl || '/dashboard');
   return res.redirect(`/login?next=${nextUrl}`);
@@ -138,12 +142,11 @@ app.post('/login', (req, res) => {
   const { username, password, next: nextUrl } = req.body;
   const safeNext = typeof nextUrl === 'string' && nextUrl.startsWith('/') ? nextUrl : '/dashboard';
 
-  if (
-    username && password &&
-    timingSafeEqual(username, process.env.DASHBOARD_USER) &&
-    timingSafeEqual(password, process.env.DASHBOARD_PASS)
-  ) {
-    const token = signSession({ u: username, exp: Date.now() + SESSION_MAX_AGE_MS });
+  const account = username && password
+    ? accounts().find((a) => timingSafeEqual(username, a.user) && timingSafeEqual(password, a.pass))
+    : null;
+  if (account) {
+    const token = signSession({ ...sessionFor(account), exp: Date.now() + SESSION_MAX_AGE_MS });
     res.cookie(SESSION_COOKIE, token, {
       httpOnly: true,
       sameSite: 'lax',
@@ -166,10 +169,15 @@ app.get('/', requireDashboardAuth, (req, res) => res.redirect('/dashboard'));
 app.get('/dashboard', requireDashboardAuth);
 app.get('/planning', requireDashboardAuth);
 app.get('/athlete', requireDashboardAuth);
-// Réglages de l'athlète : l'API peut modifier son profil Intervals.icu, elle exige donc la session.
-app.use('/api/athlete', requireDashboardAuth);
-// Carte : les traces GPS révèlent le domicile, page et API exigent la session.
-app.use(['/map', '/api/map'], requireDashboardAuth);
+app.get('/map', requireDashboardAuth);
+
+// API : session obligatoire dès qu'un identifiant est configuré. Seules les données lues par le
+// widget iOS acceptent aussi WIDGET_TOKEN (contrôlé dans routes/dashboard.js).
+const TOKEN_PATHS = /^\/(dashboard-data|widget-data|dashboard\/compare)\/?$/;
+app.use('/api', (req, res, next) => {
+  if (!authConfigured() || req.account || TOKEN_PATHS.test(req.path)) return next();
+  res.status(401).json({ error: 'Session expirée : recharge la page pour te reconnecter.' });
+}, athleteGuard);
 
 app.use(dashboardRoutes);
 app.use(planningRoutes);

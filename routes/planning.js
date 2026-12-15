@@ -52,7 +52,7 @@ router.get('/planning', async (req, res) => {
   let error = null;
 
   try {
-    athletes = await getAthleteOptions(apiKey);
+    athletes = await getAthleteOptions(apiKey, req.account);
     // Athlète de l'URL, sinon celui mémorisé (cookie) : la page est rendue directement pour lui.
     athleteId = resolveAthleteId(req, athletes);
     chronicData = await getChronicLoad(apiKey, athleteId, historyStart, historyEnd);

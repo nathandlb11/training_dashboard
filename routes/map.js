@@ -20,7 +20,7 @@ router.get('/map', async (req, res) => {
   const view = { apiKeyMissing: !apiKey, locked: isLocked(res), athletes: [], athleteId: '0', error: null };
   if (apiKey) {
     try {
-      view.athletes = await getAthleteOptions(apiKey);
+      view.athletes = await getAthleteOptions(apiKey, req.account);
       view.athleteId = resolveAthleteId(req, view.athletes);
     } catch (e) {
       view.error = e.message;

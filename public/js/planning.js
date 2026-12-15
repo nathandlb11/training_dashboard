@@ -80,6 +80,8 @@
   let zoneChart = null;
   let qualityLineHidden = localStorage.getItem('planning.qualityLineHidden') === '1';
   let calendarCache = {}; // "YYYY-MM" -> [sessions] | null (loading)
+  // Compte athlète : les séances peuvent seulement être déplacées (contrôlé aussi par le serveur).
+  const readOnly = Boolean(boot.readOnly);
   let pendingSessions = [];
   let libraryTargetDate = null; // date en attente de sélection dans la modale bibliothèque
   let chartHidden = localStorage.getItem('planningChartHidden') === '1';
@@ -340,7 +342,7 @@
         ${loading && inMonth ? '<div class="chip-loading">…</div>' : ''}
         ${daySessions.map((s) => sessionChipHtml(s, 'real')).join('')}
         ${dayPending.map((s) => sessionChipHtml(s, 'pending')).join('')}
-        ${!isPast && inMonth ? `<button class="plan-add-session" data-date="${date}">+<span class="plan-add-label"> Séance</span></button>` : ''}
+        ${!isPast && inMonth && !readOnly ? `<button class="plan-add-session" data-date="${date}">+<span class="plan-add-label"> Séance</span></button>` : ''}
         ${!isPast && inMonth && copiedSession ? `<button class="plan-paste-session" data-date="${date}" title="Coller « ${escHtml(copiedSession.name)} »">📋<span class="plan-add-label"> Coller</span></button>` : ''}
       </div>
     </div>`;
@@ -454,18 +456,18 @@
     const draggable = !isExtra && !s.toDelete;
     // Cliquer sur une séance passée (réalisée, manquée ou hors plan) ouvre le récap détaillé plutôt
     // que l'éditeur (qui n'a de sens que pour une séance à venir/du jour, ou une activité réelle éditable).
-    const clickHint = isExtra || isPastRealized ? 'cliquer pour voir le détail' : 'cliquer pour modifier';
+    const clickHint = isExtra || isPastRealized || readOnly ? 'cliquer pour voir le détail' : 'cliquer pour modifier';
     const dragHint = draggable ? 'Glisser pour déplacer · ' : '';
-    const removeHint = isExtra ? '' : ` · ✕ pour ${s.toDelete ? 'annuler la suppression' : 'supprimer'} (confirmation demandée avant envoi)`;
+    const removeHint = isExtra || readOnly ? '' : ` · ✕ pour ${s.toDelete ? 'annuler la suppression' : 'supprimer'} (confirmation demandée avant envoi)`;
     const isPlannedAhead = s.status === 'upcoming' || s.status === 'today';
     const zoneBar = isPlannedAhead && !s.toDelete ? chipZoneBarHtml(plannedZonesForReal(s)) : '';
-    const removeBtn = isExtra ? '' : `<button class="chip-remove" title="${s.toDelete ? 'Annuler la suppression' : 'Supprimer'}">${s.toDelete ? '↺' : '✕'}</button>`;
+    const removeBtn = isExtra || readOnly ? '' : `<button class="chip-remove" title="${s.toDelete ? 'Annuler la suppression' : 'Supprimer'}">${s.toDelete ? '↺' : '✕'}</button>`;
     return `<div class="${cls}" draggable="${draggable}" data-event-id="${escHtml(s.id)}" data-status="${s.status || ''}" title="${name}${statusLabel} · ${dragHint}${clickHint}${removeHint}">
       <span class="chip-icon">${icon}</span><span class="chip-name">${name}</span>
       ${dur ? `<span class="chip-dur">${dur}</span>` : ''}
       ${load != null ? `<span class="chip-load">${load}</span>` : ''}
       ${pct != null ? `<span class="chip-pct ${pctCls}">${pct}%</span>` : ''}
-      ${isExtra ? '' : '<button class="chip-copy" title="Copier (⌘C au survol)">⧉</button>'}
+      ${isExtra || readOnly ? '' : '<button class="chip-copy" title="Copier (⌘C au survol)">⧉</button>'}
       ${removeBtn}
       ${zoneBar}
     </div>`;
@@ -526,7 +528,8 @@
       date: original.date,
     };
     if (current.date === date) return;
-    pendingEdits[key] = { ...current, date };
+    if (readOnly && date === original.date) delete pendingEdits[key];
+    else pendingEdits[key] = { ...current, date };
     refreshAll();
   }
 
@@ -839,6 +842,7 @@
     editingType = (staged && staged.type) || base.type;
     if (el.editZoneBlock) el.editZoneBlock.innerHTML = '';
     fillEditForm(staged || base);
+    if (readOnly) $('editMoveDate').value = (staged || base).date;
 
     el.editModal.style.display = 'flex';
   }
@@ -850,6 +854,13 @@
   }
 
   function saveEditModal() {
+    if (readOnly) {
+      const id = editingRealId;
+      const date = $('editMoveDate').value;
+      closeEditModal();
+      if (id && date) moveRealSession(id, date);
+      return;
+    }
     const description = el.editDescription.value;
     const parsedMin = parseDescriptionDurationMinutes(description);
     const name = el.editName.value.trim() || 'Séance';
@@ -1068,7 +1079,7 @@
     el.pendingBanner.style.display = 'flex';
     const parts = [];
     if (adds) parts.push(`${adds} à ajouter`);
-    if (edits) parts.push(`${edits} à modifier`);
+    if (edits) parts.push(`${edits} à ${readOnly ? 'déplacer' : 'modifier'}`);
     if (deletes) parts.push(`${deletes} à supprimer`);
     el.pendingCount.textContent = parts.join(' · ');
   }
@@ -1101,7 +1112,7 @@
 
     el.confirmSendSummary.innerHTML =
       section('➕ Séances à ajouter', addItems) +
-      section('✎ Séances à modifier', editItems) +
+      section(readOnly ? '✎ Séances à déplacer' : '✎ Séances à modifier', editItems) +
       section('🗑 Séances à supprimer', deleteItems);
 
     el.confirmSendModal.style.display = 'flex';
@@ -1156,7 +1167,7 @@
           body: JSON.stringify({
             athleteId,
             confirmed: true,
-            patch: {
+            patch: readOnly ? { start_date_local: eventStartDateTime(data.date) } : {
               start_date_local: eventStartDateTime(data.date),
               type: data.type,
               name: data.name,
@@ -2112,7 +2123,7 @@
     if (t && (t.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(t.tagName))) return;
     if ([...document.querySelectorAll('.modal-overlay')].some((m) => m.style.display === 'flex')) return;
     if (e.key === 'Escape' && copiedSession) { clearCopiedSession(); return; }
-    if (!(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey) return;
+    if (readOnly || !(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey) return;
     const key = e.key.toLowerCase();
     if (key === 'c' && hoveredChip && !String(window.getSelection() || '')) {
       if (!sessionContentFromChip(hoveredChip)) return;
@@ -2125,8 +2136,12 @@
   });
 
   // ── Init ──────────────────────────────────────────────────────
-  renderLibrary();
-  loadIntervalsWorkouts();
+  if (readOnly) {
+    for (const field of [el.editName, el.editRpe, el.editDescription]) field.readOnly = true;
+  } else {
+    renderLibrary();
+    loadIntervalsWorkouts();
+  }
   renderMonthCalendar();
   fetchCalendarMonth(currentYear, currentMonth);
   loadZoneHistory();

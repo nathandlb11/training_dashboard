@@ -89,6 +89,23 @@ authentification n'est demandée (comportement inchangé). Les identifiants ne
 sont jamais envoyés au navigateur ; en local, place-les dans `.env` (non
 commité) ; sur Vercel, dans les variables d'environnement du projet.
 
+### Compte athlète
+
+Un second compte peut être ouvert à un athlète suivi (en plus des deux variables ci-dessus) :
+```
+ATHLETE_USER=...
+ATHLETE_PASS=...
+ATHLETE_ID=i123456   # son identifiant Intervals.icu
+```
+Il ne voit que ses propres données. Il a accès à tous les onglets et peut déplacer ses séances
+(glisser-déposer, ou date dans la fiche de la séance) et gérer sa bibliothèque de parcours. Il ne peut
+ni ajouter, modifier ou supprimer une séance, ni changer ses réglages. Ces droits sont contrôlés par
+le serveur (`src/access.js`) : toute action non prévue est refusée. Changer `ATHLETE_PASS` ferme ses sessions.
+
+Dès que des identifiants sont configurés, toute l'API exige une session. Seules les données du
+widget iOS acceptent aussi `WIDGET_TOKEN` ; sans ce token, `/api/widget-data` reste lisible par tous :
+définis-le.
+
 ## Cache partagé (quota de l'API Intervals.icu)
 
 Sur Vercel, la mémoire et `/tmp` de chaque instance sont perdus à chaque démarrage
@@ -190,6 +207,7 @@ routes/
   map.js                     page /map + API JSON (sorties GPS, traces, bibliothèque de parcours)
   planning.js               page /planning + API JSON (calendrier, envoi, chronique)
 src/
+  access.js                 comptes (principal, athlète) et droits sur l'API
   intervalsApi.js           client HTTP Intervals.icu (+ cache mémoire 5 min)
   calculations.js           port des calculs pandas : charge Foster, ACWR, prévisionnel
   dashboardData.js          composition des données du dashboard pour l'API JSON

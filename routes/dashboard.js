@@ -15,11 +15,14 @@ function getApiKey(req) {
   return process.env.INTERVALS_API_KEY || '';
 }
 
-// Protège les endpoints JSON publics (ex. widget iOS) via ?token=... si WIDGET_TOKEN est défini.
-// Si la variable d'env n'est pas définie, aucun changement de comportement (pas d'auth, comme avant).
+// Endpoints JSON lus par la page (session) ou par le widget iOS (?token=WIDGET_TOKEN). Sans
+// WIDGET_TOKEN, ils restent ouverts seulement si aucun identifiant de connexion n'est configuré ;
+// exception : /api/widget-data, pour ne pas couper un widget installé sans token.
 function requireWidgetToken(req, res, next) {
   const expected = process.env.WIDGET_TOKEN;
-  if (!expected) return next();
+  if (req.account) return next();
+  if (!expected && (!res.locals.dashboardAuthEnabled || req.path === '/api/widget-data')) return next();
+  if (!expected) return res.status(401).json({ error: 'Session expirée : recharge la page pour te reconnecter.' });
   if (req.query.token === expected) return next();
   return res.status(401).json({ error: 'Token invalide ou manquant.' });
 }
@@ -59,7 +62,7 @@ router.get('/dashboard', async (req, res) => {
   let error = null;
 
   try {
-    athletes = await getAthleteOptions(apiKey);
+    athletes = await getAthleteOptions(apiKey, req.account);
     // Athlète de l'URL, sinon celui mémorisé (cookie) : la page est rendue directement pour lui.
     params.athleteId = resolveAthleteId(req, athletes);
     data = await buildDashboardData({ apiKey, ...params });
@@ -73,7 +76,8 @@ router.get('/dashboard', async (req, res) => {
     params,
     bootstrapData: data,
     error,
-    widgetToken: process.env.WIDGET_TOKEN || '',
+    // Avec une session, le token est inutile : il donnerait accès aux autres athlètes.
+    widgetToken: req.account ? '' : process.env.WIDGET_TOKEN || '',
   });
 });
 
@@ -222,7 +226,7 @@ router.get('/api/athletes', async (req, res) => {
   if (!apiKey) return res.status(400).json({ error: 'Clé API Intervals.icu manquante.' });
 
   try {
-    const athletes = await getAthleteOptions(apiKey);
+    const athletes = await getAthleteOptions(apiKey, req.account);
     res.json({ athletes });
   } catch (e) {
     res.status(500).json({ error: e.message });

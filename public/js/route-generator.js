@@ -613,7 +613,7 @@
     if (missing) text += ` Attention : parcours trop court, ${missing} intervalle${missing > 1 ? 's' : ''} incomplet${missing > 1 ? 's' : ''}.`;
     $('routeWorkoutSummary').textContent = text;
     const save = $('routeSaveSession');
-    save.style.display = plan.adjusted ? '' : 'none';
+    save.style.display = plan.adjusted && !(window.__MAP_BOOTSTRAP__ || {}).readOnly ? '' : 'none'; // séance non modifiable par un compte athlète
     save.disabled = !session.rewritable;
     save.title = session.rewritable ? '' : 'Cette séance contient des consignes que l’appli ne sait pas réécrire : modifie-la dans Intervals.icu.';
 

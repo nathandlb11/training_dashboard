@@ -207,7 +207,7 @@
       </div>
 
       <script>
-        window.__MAP_BOOTSTRAP__ = <%- JSON.stringify({ athleteId }).replace(/</g, '\\u003c') %>;
+        window.__MAP_BOOTSTRAP__ = <%- JSON.stringify({ athleteId, readOnly }).replace(/</g, '\\u003c') %>;
       </script>
       <script defer src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js"></script>
       <script defer src="/vendor/format.js?v=<%= assetV %>"></script>

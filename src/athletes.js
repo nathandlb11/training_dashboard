@@ -4,9 +4,9 @@ const { fetchAthleteSummary } = require('./intervalsApi');
 
 /**
  * Retourne la liste des athlètes accessibles : {id: label}.
- * Toujours au moins {"0": "Moi (compte principal)"}.
+ * Toujours au moins {"0": "Moi (compte principal)"}. Un compte athlète n'y trouve que lui-même.
  */
-async function getAthleteOptions(apiKey) {
+async function getAthleteOptions(apiKey, account = null) {
   const options = [{ id: '0', label: 'Moi (compte principal)' }];
 
   let summary = null;
@@ -28,6 +28,10 @@ async function getAthleteOptions(apiKey) {
     }
   }
 
+  if (account && account.role === 'athlete') {
+    const own = options.find((o) => o.id === account.athleteId);
+    return [own || { id: account.athleteId, label: account.user }];
+  }
   return options;
 }
 

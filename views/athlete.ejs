@@ -34,7 +34,7 @@
       <!-- ── Paramètres ─────────────────────────────────────────── -->
       <section id="settingsView">
         <div class="athlete-toolbar">
-          <p class="caption" style="margin:0;">Réglages enregistrés sur Intervals.icu : ils servent aussi aux calculs de zones de l'appli.</p>
+          <p class="caption" style="margin:0;">Réglages enregistrés sur Intervals.icu : ils servent aussi aux calculs de zones de l'appli.<% if (readOnly) { %> Ton compte permet de les consulter, pas de les modifier.<% } %></p>
         </div>
         <div id="settingsBody"><p class="caption">Chargement…</p></div>
       </section>
@@ -147,7 +147,7 @@
       </div>
 
       <script>
-        window.__ATHLETE_BOOTSTRAP__ = <%- JSON.stringify({ athleteId }) %>;
+        window.__ATHLETE_BOOTSTRAP__ = <%- JSON.stringify({ athleteId, readOnly }) %>;
       </script>
       <script defer src="/vendor/athleteCalc.js?v=<%= assetV %>"></script>
       <script defer src="/js/athlete.js?v=<%= assetV %>"></script>

@@ -17,7 +17,7 @@ router.get('/athlete', async (req, res) => {
   let athleteId = '0';
   let error = null;
   try {
-    athletes = await getAthleteOptions(apiKey);
+    athletes = await getAthleteOptions(apiKey, req.account);
     athleteId = resolveAthleteId(req, athletes);
   } catch (e) {
     error = e.message;

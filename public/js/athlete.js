@@ -13,6 +13,7 @@
 
   // ── État ─────────────────────────────────────────────────────
   let athleteId = boot.athleteId || '0';
+  const readOnly = Boolean(boot.readOnly); // compte athlète : réglages consultables seulement
   let athleteGen = 0; // réponse d'un athlète précédent ignorée
   let loaded = null; // { name, restingHr, weight, run, ride } tels que sur Intervals.icu
   let form = { run: null, ride: null }; // copie modifiée dans le formulaire
@@ -168,17 +169,17 @@
         <td><div class="zone-name-cell"><span class="zone-swatch" style="background:${zoneColor(i, bounds.length)}"></span><input type="text" class="zone-name" data-kind="${kind}" data-i="${i}" value="${escHtml(names[i] ?? `Zone ${i + 1}`)}" maxlength="40" /></div></td>
         <td>${boundCell}</td>
         <td class="zone-range">${range}</td>
-        <td>${bounds.length > 2 ? `<button type="button" class="icon-mini zone-del" data-kind="${kind}" data-i="${i}" title="Supprimer la zone">✕</button>` : ''}</td>
+        <td>${bounds.length > 2 && !readOnly ? `<button type="button" class="icon-mini zone-del" data-kind="${kind}" data-i="${i}" title="Supprimer la zone">✕</button>` : ''}</td>
       </tr>`;
     }).join('');
 
     const lthrChanged = kind === 'hr' && loaded[s] && (f.lthr !== loaded[s].lthr || f.max_hr !== loaded[s].max_hr);
     return `<div class="card">
       <div class="card-head"><h3 class="card-title">${title}</h3>
-        <div class="athlete-inline">
+        ${readOnly ? '' : `<div class="athlete-inline">
           <select class="zone-preset" data-kind="${kind}" aria-label="Modèle de zones"><option value="">Appliquer un modèle…</option>${presetOptions}</select>
           <button type="button" class="btn-ghost btn-sm zone-add" data-kind="${kind}">+ Zone</button>
-        </div>
+        </div>`}
       </div>
       ${lthrChanged ? `<p class="alert alert-info zone-notice">FC seuil ou FC max modifiée : les zones FC restent en bpm. <button type="button" class="btn-sm zone-preset-btn" data-kind="hr" data-preset="friel">Recalculer (Friel)</button></p>` : ''}
       ${bounds.length ? `<div class="table-scroll"><table class="zone-edit-table"><thead><tr><th>Nom</th><th>Borne haute (${unit})</th><th>Plage</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>`
@@ -199,6 +200,7 @@
         <div id="mainZonesSlot">${zoneTableHtml(sport, sport === 'run' ? 'pace' : 'power')}</div>
         <div id="hrZonesSlot">${zoneTableHtml(sport, 'hr')}</div>
       </div>`;
+    if (readOnly) $('settingsBody').querySelectorAll('input').forEach((x) => { x.readOnly = true; });
   }
 
   /** Re-rendu des parties calculées (sans toucher aux champs de seuil en cours de saisie). */
@@ -314,7 +316,7 @@
     toast('Valeur reportée dans les paramètres : vérifie, puis enregistre sur Intervals.icu.');
   }
 
-  const applyBtn = (s, values, label = 'Appliquer') =>
+  const applyBtn = (s, values, label = 'Appliquer') => readOnly ? '' :
     `<button type="button" class="btn-sm apply-btn" data-sport="${s}" data-values="${escHtml(JSON.stringify(values))}">${label}</button>`;
 
   // ── Données terrain ──────────────────────────────────────────
