@@ -33,6 +33,7 @@ async function getHeatmapActivities(apiKey, athleteId) {
       name: a.name || '',
       date: String(a.start_date_local || '').slice(0, 10),
       km: Math.round((a.distance || 0) / 100) / 10,
+      up: Number.isFinite(a.total_elevation_gain) ? Math.round(a.total_elevation_gain) : null,
     }))
     .sort((a, b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id));
 }
@@ -117,6 +118,20 @@ function encodePolyline(points) {
 /** Trace -> chaîne : un polyline par segment, séparés par une espace (absente de l'alphabet polyline). */
 const encodeTrack = ({ lat, lng }) => toSegments(lat, lng).map((s) => encodePolyline(simplify(s))).join(' ');
 
+/** Tracé d'une sortie avec altitude, un point tous les 10 m au moins : [[lng, lat, altitude?], ...]. */
+async function getActivityRoute(apiKey, id) {
+  const { lat, lng, ele } = await fetchActivityTrack(apiKey, id, { altitude: true });
+  const coords = [];
+  for (let i = 0; i < Math.min(lat.length, lng.length); i++) {
+    const [la, lo] = [lat[i], lng[i]];
+    if (!Number.isFinite(la) || !Number.isFinite(lo) || (la === 0 && lo === 0)) continue;
+    const prev = coords[coords.length - 1];
+    if (prev && Math.hypot((la - prev[1]) * M_PER_DEG, (lo - prev[0]) * M_PER_DEG * Math.cos((la * Math.PI) / 180)) < 10) continue;
+    coords.push(Number.isFinite(ele[i]) ? [lo, la, ele[i]] : [lo, la]);
+  }
+  return coords;
+}
+
 /** Traces encodées de plusieurs activités : { tracks: { id: chaîne }, failed: [ids] }. */
 async function getHeatmapTracks(apiKey, ids) {
   const keyOf = (id) => zoneCache.cacheKey(apiKey, 'track', TRACK_VERSION, id);
@@ -148,6 +163,7 @@ async function getHeatmapTracks(apiKey, ids) {
 
 module.exports = {
   getHeatmapActivities,
+  getActivityRoute,
   getHeatmapTracks,
   simplify,
   toSegments,

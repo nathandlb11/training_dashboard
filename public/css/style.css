@@ -1510,6 +1510,8 @@ main,
 .route-intervals { margin-bottom: 12px; max-height: 300px; }
 .route-intervals td { padding: 6px 12px; }
 #routeConfirmText { max-height: 45vh; overflow: auto; white-space: pre-wrap; }
+#routeModeHint { margin: -4px 0 12px; }
+#routeMode { flex-wrap: wrap; }
 #map.picking { cursor: crosshair; }
 #map.has-route canvas.leaflet-zoom-hide { opacity: 0.4; }
 @media (max-width: 640px) {

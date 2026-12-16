@@ -3,7 +3,7 @@
 const express = require('express');
 const { getAthleteOptions } = require('../src/athletes');
 const { resolveAthleteId } = require('../src/athleteSelection');
-const { getHeatmapActivities, getHeatmapTracks } = require('../src/heatmapData');
+const { getHeatmapActivities, getHeatmapTracks, getActivityRoute } = require('../src/heatmapData');
 const { getRouteProfile, getRouteSessions } = require('../src/routeProfile');
 const library = require('../src/routeLibrary');
 
@@ -53,6 +53,18 @@ router.get('/api/map/tracks', async (req, res) => {
     // Une trace ne change pas : le navigateur garde les lots complets, sans rappeler le serveur.
     res.set('Cache-Control', result.failed.length ? 'no-store' : 'private, max-age=604800');
     res.json(result);
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+// Tracé complet d'une sortie passée (générateur : « Parcours connu »).
+router.get('/api/map/activity/:id/route', async (req, res) => {
+  if (!/^[A-Za-z0-9_-]{1,40}$/.test(req.params.id)) return res.status(400).json({ error: 'Activité invalide.' });
+  try {
+    const coords = await getActivityRoute(getApiKey(), req.params.id);
+    res.set('Cache-Control', 'private, max-age=604800');
+    res.json({ coords });
   } catch (e) {
     res.status(500).json({ error: e.message });
   }

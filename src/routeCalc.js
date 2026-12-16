@@ -25,9 +25,10 @@
   const DEFAULT_WEIGHT = 75;
 
   // Types de routes : profil BRouter (et ses réglages), coefficient de roulement, vitesse max en descente.
+  // pavedOnly : revêtement garanti, aucun autre critère ne peut y déroger (profil public/brouter/road-paved.brf).
   const BIKES = {
-    lowtraffic: { profile: 'fastbike-lowtraffic', crr: 0.005, maxSpeed: 14, paved: true },
-    road: { profile: 'fastbike', crr: 0.005, maxSpeed: 14, paved: true },
+    lowtraffic: { profile: 'road-paved', crr: 0.005, maxSpeed: 14, pavedOnly: true },
+    road: { profile: 'road-paved', params: { consider_traffic: 0.1 }, crr: 0.005, maxSpeed: 14, pavedOnly: true },
     gravel: { profile: 'gravel', crr: 0.009, maxSpeed: 11 },
     mtb: { profile: 'mtb', crr: 0.015, maxSpeed: 9 },
   };
@@ -329,7 +330,7 @@
       const d = Number(m[iDist]) || 0;
       const tags = m[iTags] || '';
       total += d;
-      if (UNPAVED.test(tags) || (/highway=(track|path)/.test(tags) && !PAVED.test(tags))) off += d;
+      if (UNPAVED.test(tags) || (/highway=(track|path|bridleway)/.test(tags) && !PAVED.test(tags))) off += d;
     }
     return total ? off / total : null;
   }
@@ -435,6 +436,8 @@
           ? viaWaypoints(start, vias, radius, shape, mode, ctx.known)
           : loopWaypoints(start, radius, shape, mode, ctx.known);
         const { coords: raw, messages } = await ctx.route(points, model.type);
+        const unpaved = unpavedShare(messages);
+        if (model.type.pavedOnly && unpaved !== 0) throw new Error('Aucun parcours entièrement revêtu trouvé avec ces critères.');
         const coords = removeSpurs(raw, vias);
         const m = measure(coords, ctx.known);
         if (m.dist < size * 0.2 && !vias.length) return;
@@ -444,7 +447,7 @@
           m.duration = duration;
           m.effort = model.effortFor(m.dist, m.ascent, duration);
         }
-        m.unpaved = unpavedShare(messages);
+        m.unpaved = unpaved;
         if (ctx.extraScore) m.extra = ctx.extraScore(coords, m);
         results.push({ ...m, coords, shape, radius, score: score(m) });
       } catch (e) {

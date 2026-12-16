@@ -1,4 +1,4 @@
-/* global L, Chart, RouteCalc, WorkoutRoute, RouteClimbs, Format, TrackMap */
+/* global L, Chart, RouteCalc, WorkoutRoute, RouteClimbs, KnownRoutes, Format, TrackMap */
 // Générateur de parcours GPX sous la carte (vélo, course, trail). Calculs dans /vendor/routeCalc.js et
 // /vendor/workoutRoute.js (séances), /vendor/routeClimbs.js (relief) ; bibliothèque : route-library.js ; itinéraires : BRouter.
 (function () {
@@ -10,6 +10,7 @@
   const R = RouteCalc;
   const W = WorkoutRoute;
   const S = RouteClimbs;
+  const K = KnownRoutes;
   const { map } = TrackMap;
   const BROUTER = 'https://brouter.de/brouter';
   const ROUTE_COLOR = '#e24d8b'; // distincte des trois couleurs de sport
@@ -176,7 +177,7 @@
     keepExternals();
   }
   segmented('routeSport', setSport);
-  segmented('routeMode');
+  segmented('routeMode', (v) => { $('routeModeHint').style.display = v === 'existing' ? '' : 'none'; });
   $('routeSession').addEventListener('change', () => {
     const session = sessionOf();
     viewChoice = null;
@@ -331,7 +332,30 @@
     nextSlot = Date.now() + SPACING_MS;
   }
 
+  /**
+   * Profil « route, revêtu uniquement » : BRouter n'en propose pas, l'appli lui envoie le sien
+   * (public/brouter/road-paved.brf), qu'il garde temporairement. Renvoie son identifiant.
+   */
+  let pavedProfile = null;
+  function getPavedProfile() {
+    if (!pavedProfile) {
+      pavedProfile = (async () => {
+        const text = await (await fetch(`/brouter/road-paved.brf?v=${(window.__MAP_BOOTSTRAP__ || {}).assetV || ''}`)).text();
+        const res = await fetch(`${BROUTER}/profile`, { method: 'POST', body: text, referrerPolicy: 'no-referrer', signal: AbortSignal.timeout(20000) });
+        const body = await res.json();
+        if (!res.ok || !body.profileid || body.error) throw new Error(body.error || `HTTP ${res.status}`);
+        return body.profileid;
+      })().catch((e) => {
+        console.warn('[parcours] profil route', e);
+        pavedProfile = null;
+        throw Object.assign(new Error('BRouter ne peut pas garantir de routes revêtues pour le moment. Réessaie dans quelques minutes.'), { fatal: true });
+      });
+    }
+    return pavedProfile;
+  }
+
   async function brouter(points, type, signal, attempt = 0) {
+    const profile = type.pavedOnly ? await getPavedProfile() : type.profile;
     await takeSlot(signal);
     const lonlats = points.map((p) => `${p[0].toFixed(5)},${p[1].toFixed(5)}`).join('|');
     const params = Object.entries(type.params || {}).map(([k, v]) => `&profile:${k}=${v}`).join('');
@@ -339,7 +363,7 @@
     let text = '';
     try {
       // Pas de referrer : le service n'a pas à connaître l'adresse de l'appli.
-      res = await fetch(`${BROUTER}?lonlats=${encodeURIComponent(lonlats)}&profile=${type.profile}${params}&alternativeidx=0&format=geojson`, {
+      res = await fetch(`${BROUTER}?lonlats=${encodeURIComponent(lonlats)}&profile=${profile}${params}&alternativeidx=0&format=geojson`, {
         signal: AbortSignal.any ? AbortSignal.any([signal, AbortSignal.timeout(45000)]) : signal,
         referrerPolicy: 'no-referrer',
       });
@@ -358,6 +382,11 @@
         return brouter(points, type, signal, attempt + 1);
       }
       throw Object.assign(new Error("BRouter limite les demandes. Réessaie dans quelques minutes."), { fatal: true });
+    }
+    // Profil envoyé puis oublié par le service : on le renvoie une fois.
+    if (!res.ok && type.pavedOnly && /profile/i.test(text) && attempt < RETRY_WAITS_S.length) {
+      pavedProfile = null;
+      return brouter(points, type, signal, RETRY_WAITS_S.length);
     }
     let feature = null;
     try { feature = JSON.parse(text).features[0]; } catch (e) { /* message d'erreur en texte brut */ }
@@ -382,6 +411,105 @@
       }));
     }
     return (knownCache[group] = index);
+  }
+
+  // ── Parcours connus : bibliothèque et sorties passées ────────
+  const libraryCoords = new Map(); // id -> tracé déjà téléchargé
+  const lineOf = (a) => a.track.full.lines.flatMap((xy) => {
+    const pts = [];
+    for (let i = 0; i < xy.length; i += 2) pts.push(TrackMap.toLngLat(xy[i], xy[i + 1]));
+    return pts;
+  });
+  const dayOf = (iso) => new Date(`${iso}T00:00:00Z`).toLocaleDateString('fr-FR', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
+
+  async function knownCandidates(size, signal) {
+    const sameGroup = (s) => (s === 'ride') === !isFoot();
+    const saved = (await RouteTool.library.list())
+      .filter((r) => sameGroup(r.sport) && r.dist < size * 1.6 && r.dist > size * 0.3)
+      .sort((a, b) => Math.abs(a.dist - size) - Math.abs(b.dist - size))
+      .slice(0, 30);
+    const fromLibrary = [];
+    for (const r of saved) {
+      if (signal.aborted) throw new DOMException('', 'AbortError');
+      if (!libraryCoords.has(r.id)) {
+        const full = await RouteTool.library.get(r.id).catch(() => null);
+        if (!full) continue;
+        libraryCoords.set(r.id, full.coords);
+      }
+      fromLibrary.push({ name: r.name, origin: 'Bibliothèque', coords: libraryCoords.get(r.id), ascent: r.ascent, otherSport: r.sport !== sport, full: async () => libraryCoords.get(r.id) });
+    }
+    const outings = ownTracks()
+      .filter((a) => a.km * 1000 < size * 1.6 && a.km * 1000 > size * 0.3)
+      .map((a) => ({
+        name: a.name || 'Sortie',
+        origin: `Sortie du ${dayOf(a.date)}`,
+        coords: lineOf(a),
+        ascent: a.up ?? null,
+        otherSport: a.sport !== sport,
+        full: async () => (await TrackMap.getJson(`/api/map/activity/${encodeURIComponent(a.id)}/route`)).coords,
+      }));
+    return [...fromLibrary, ...outings];
+  }
+
+  /** Parcours complet depuis le départ voulu : tracé d'origine et raccords, ou tracé refait par la route si le revêtement est garanti. */
+  async function buildKnown(c, request, model, known, signal) {
+    const { type } = model;
+    let coords;
+    let unpaved = null;
+    let { laid } = c;
+    if (type.pavedOnly) {
+      // Les sorties passées n'indiquent pas le revêtement : le tracé est recalculé, donc vérifié.
+      const { coords: raw, messages } = await brouter(K.waypoints(laid, start), type, signal);
+      unpaved = R.unpavedShare(messages);
+      if (unpaved !== 0) throw new Error('Aucun parcours connu entièrement revêtu.');
+      coords = R.removeSpurs(raw);
+    } else {
+      const full = await c.full();
+      if (full.length < 2) throw new Error('Tracé vide.');
+      laid = K.fromStart(full, start);
+      const [a, b] = [laid.coords[0], laid.coords[laid.coords.length - 1]];
+      const before = laid.gaps[0] ? (await brouter([start, a], type, signal)).coords : null;
+      const after = laid.gaps[1] ? (await brouter([b, start], type, signal)).coords : null;
+      coords = K.join(before, laid.coords, after);
+    }
+    const m = { ...R.measure(coords, known), unpaved };
+    m.effort = model.effort || null;
+    m.duration = m.effort ? model.duration(m.dist, m.ascent) : null;
+    if (request.distance && request.duration) {
+      m.duration = request.duration;
+      m.effort = model.effortFor(m.dist, m.ascent, request.duration);
+    }
+    const added = K.addedLength(coords, laid);
+    return {
+      ...m, coords, request, model, added,
+      title: c.name,
+      origin: c.origin,
+      fidelity: type.pavedOnly ? K.overlap(c.coords, coords) : null,
+      viasMet: request.vias.filter((v) => K.nearest(coords, v).d <= K.ON_ROUTE_M).length,
+      score: K.score({ dist: m.dist, ascent: m.ascent, added, coords, otherSport: c.otherSport }, start, request, model),
+    };
+  }
+
+  async function findKnown(request, model, known, signal) {
+    const size = request.distance || R.distanceFor(model, request.duration, request.ascent);
+    const ranked = K.rank(await knownCandidates(size, signal), start, request, model);
+    if (!ranked.length) throw new Error('Aucun parcours connu assez proche de ces critères et de ce départ. Change la durée, la distance ou le départ, ou génère un nouveau parcours.');
+    const found = [];
+    let lastError = null;
+    for (const [i, c] of ranked.entries()) {
+      if (found.length === 3) break;
+      showMessage(`Parcours connus : préparation de « ${c.name} »…`);
+      try {
+        found.push(await buildKnown(c, request, model, known, signal));
+      } catch (e) {
+        if (signal.aborted) throw e;
+        lastError = e;
+        if (e.fatal) break;
+      }
+      $('routeProgress').firstElementChild.style.width = `${((i + 1) / ranked.length) * 100}%`;
+    }
+    if (!found.length) throw lastError;
+    return found.sort((a, b) => a.score - b.score);
   }
 
   // ── Génération ───────────────────────────────────────────────
@@ -435,9 +563,9 @@
     try {
       const known = await getKnown();
       if (own.signal.aborted) throw new DOMException('', 'AbortError');
-      if (!known && request.mode !== 'any') throw new Error('Aucune sortie avec GPS dans ce sport : choisis « Peu importe ».');
-      showMessage(SEARCHING);
-      const found = await R.generate([...start], request, {
+      if (!known && (request.mode === 'known' || request.mode === 'new')) throw new Error('Aucune sortie avec GPS dans ce sport : choisis « Peu importe ».');
+      if (request.mode !== 'existing') showMessage(SEARCHING);
+      const found = request.mode === 'existing' ? await findKnown(request, model, known, own.signal) : await R.generate([...start], request, {
         route: (points, type) => brouter(points, type, own.signal),
         known,
         model,
@@ -446,7 +574,7 @@
         onProgress: (done, total) => { $('routeProgress').firstElementChild.style.width = `${(done / Math.max(total, 16)) * 100}%`; },
       });
       if (own.signal.aborted) throw new DOMException('', 'AbortError');
-      routes = [...found.map((r, i) => ({ ...r, request, model, title: `Parcours ${i + 1}` })), ...kept];
+      routes = [...found.map((r, i) => ({ ...r, request, model, title: r.title || `Parcours ${i + 1}` })), ...kept];
       planWorkouts();
       showMessage('');
       select(0);
@@ -568,6 +696,12 @@
     if (r.plan && terrain) {
       const ok = r.plan.intervals.filter((x) => x.complete && x.quality >= 0.6).length;
       rows.push(stat(`Intervalles : ${W.TERRAINS[terrain].toLowerCase()}`, `${ok} sur ${r.plan.intervals.length}`));
+    }
+    if (r.origin) {
+      rows.push(stat('Origine', escHtml(r.origin)));
+      rows.push(stat('Trajet ajouté', r.added > 50 ? `${nf(r.added / 1000, 1)} km` : 'aucun'));
+      if (r.fidelity != null) rows.push(stat('Tracé d’origine suivi', pct(r.fidelity)));
+      if (q.vias.length) rows.push(stat('Points de passage', `${r.viasMet} sur ${q.vias.length}`));
     }
     if (r.known != null) rows.push(stat('Routes connues', pct(r.known)));
     if (r.unpaved != null) rows.push(stat(q.sport === 'trail' ? 'Chemins et sentiers' : 'Non revêtu', pct(r.unpaved)));
@@ -892,7 +1026,7 @@
   }
 
   function defaultName(r) {
-    if (r.external) return r.title;
+    if (r.external || r.origin) return r.title;
     const { session } = r.request;
     const label = { ride: 'Vélo', run: 'Course', trail: 'Trail' }[r.request.sport];
     return `${session ? `${session.name} - ` : ''}${label} ${nf(r.dist / 1000, 1)} km ${Math.round(r.ascent)} m D+`;

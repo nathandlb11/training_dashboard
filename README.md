@@ -146,6 +146,13 @@ D+, une intensité (puissance à vélo, zone à pied), une direction et des poin
 L'appli propose jusqu'à trois boucles, avec profil d'altitude et export GPX. « Routes
 connues » favorise les routes déjà parcourues dans le sport, « Nouvelles routes » les évite.
 
+- **Parcours connu** : au lieu de créer une boucle, cherche dans la bibliothèque et les sorties passées
+  les trois parcours les plus proches des critères. Une boucle est reprise au point le plus proche du
+  départ choisi ; s'il est à plus de 150 m, le trajet aller et retour est ajouté et compté.
+- **Vélo, type « Route » : jamais de non revêtu.** Le critère prime sur tous les autres. BRouter reçoit un
+  profil qui interdit ces voies (`public/brouter/road-paved.brf`), et tout résultat qui en contient est
+  rejeté. Un parcours connu est recalculé de la même façon, donc parfois légèrement dévié. Limite : une
+  route ordinaire sans revêtement renseigné dans OpenStreetMap est considérée comme revêtue ; un chemin, non.
 - **À partir d'une séance planifiée** : elle fixe la durée et l'intensité. Les intervalles
   sont numérotés et colorés par zone sur la carte, le profil et dans le GPX (repères).
 - **Placement des intervalles** (montée ; à pied aussi plat, vallonné, descente) : seuls
@@ -213,6 +220,7 @@ src/
   dashboardData.js          composition des données du dashboard pour l'API JSON
   routeCalc.js               générateur de parcours : modèles d'effort, boucles, GPX (UMD)
   workoutRoute.js            séance posée sur un parcours, placement des intervalles (UMD)
+  knownRoutes.js             recherche de parcours existants et raccord au départ (UMD)
   routeClimbs.js             montées, descentes et classes de pente d'un parcours (UMD)
   routeLibrary.js            bibliothèque de parcours par athlète (Redis ou fichier local)
   routeProfile.js            intensités de l'athlète et séances à venir pour le générateur

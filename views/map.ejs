@@ -142,9 +142,11 @@
               <button type="button" data-value="known" aria-pressed="false">Routes connues</button>
               <button type="button" class="active" data-value="any" aria-pressed="true">Peu importe</button>
               <button type="button" data-value="new" aria-pressed="false">Nouvelles routes</button>
+              <button type="button" data-value="existing" aria-pressed="false">Parcours connu</button>
             </div>
             <button type="submit" id="routeSubmit">Générer des parcours</button>
           </div>
+          <p class="caption" id="routeModeHint" style="display:none;">Cherche dans ta bibliothèque et tes sorties passées les parcours les plus proches de tes critères. Si le départ est ailleurs, le trajet aller et retour est ajouté.</p>
         </form>
 
         <div class="route-progress" id="routeProgress" style="display:none;"><span></span></div>
@@ -175,7 +177,7 @@
 
         <p class="caption"><span id="routeRider"></span>
           Itinéraires calculés par <a href="https://brouter.de" target="_blank" rel="noopener">BRouter</a> (données OpenStreetMap) :
-          le départ et les points de passage lui sont envoyés. Vérifie le tracé avant de partir.</p>
+          le départ, les points de passage et, pour un parcours connu, des points de son tracé lui sont envoyés. Vérifie le tracé avant de partir.</p>
       </section>
 
       <!-- Nom du parcours à enregistrer -->
@@ -207,13 +209,14 @@
       </div>
 
       <script>
-        window.__MAP_BOOTSTRAP__ = <%- JSON.stringify({ athleteId, readOnly }).replace(/</g, '\\u003c') %>;
+        window.__MAP_BOOTSTRAP__ = <%- JSON.stringify({ athleteId, readOnly, assetV }).replace(/</g, '\\u003c') %>;
       </script>
       <script defer src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js"></script>
       <script defer src="/vendor/format.js?v=<%= assetV %>"></script>
       <script defer src="/vendor/routeCalc.js?v=<%= assetV %>"></script>
       <script defer src="/vendor/workoutRoute.js?v=<%= assetV %>"></script>
       <script defer src="/vendor/routeClimbs.js?v=<%= assetV %>"></script>
+      <script defer src="/vendor/knownRoutes.js?v=<%= assetV %>"></script>
       <script defer src="/js/map.js?v=<%= assetV %>"></script>
       <script defer src="/js/route-generator.js?v=<%= assetV %>"></script>
       <script defer src="/js/route-library.js?v=<%= assetV %>"></script>

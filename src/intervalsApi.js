@@ -273,19 +273,20 @@ async function fetchActivityStreams(apiKey, activityId, types) {
 
 /** Trace GPS d'une activité. Flux particulier : latitudes dans `data`, longitudes dans `data2`.
  * Non mise en cache ici : voir heatmapData.js, qui garde la version simplifiée. */
-async function fetchActivityTrack(apiKey, activityId) {
+async function fetchActivityTrack(apiKey, activityId, { altitude = false } = {}) {
   const result = await intervalsApiRequest('GET', `/activity/${activityId}/streams.json`, apiKey, {
-    params: { types: 'latlng' },
+    params: { types: altitude ? 'latlng,altitude,fixed_altitude' : 'latlng' },
   });
-  const st = (Array.isArray(result) ? result : []).find((s) => s && s.type === 'latlng');
-  return { lat: (st && st.data) || [], lng: (st && st.data2) || [] };
+  const stream = (type) => (Array.isArray(result) ? result : []).find((s) => s && s.type === type) || {};
+  const st = stream('latlng');
+  return { lat: st.data || [], lng: st.data2 || [], ...(altitude ? { ele: stream('fixed_altitude').data || stream('altitude').data || [] } : {}) };
 }
 
 /** Liste allégée des activités (quelques champs au lieu de ~185) : permet de lire tout l'historique. */
 function fetchGpsActivities(apiKey, oldest, newest, athleteId = '0') {
-  return cachedRead(apiKey, ['gps-activities', apiKey, oldest, newest, athleteId], TTL.activities, () =>
+  return cachedRead(apiKey, ['gps-activities-2', apiKey, oldest, newest, athleteId], TTL.activities, () =>
     intervalsApiRequest('GET', `/athlete/${encodeURIComponent(athleteId)}/activities`, apiKey, {
-      params: { oldest, newest, fields: 'id,type,name,start_date_local,distance,stream_types,trainer' },
+      params: { oldest, newest, fields: 'id,type,name,start_date_local,distance,total_elevation_gain,stream_types,trainer' },
     })
   );
 }

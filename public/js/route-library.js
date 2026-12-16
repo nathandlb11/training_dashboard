@@ -32,7 +32,13 @@
       <td><div class="library-actions"><button type="button" class="btn-sm library-open">Ouvrir</button><button type="button" class="btn-ghost btn-sm library-delete">Supprimer</button></div></td></tr>`).join('');
     $('libraryList').innerHTML = `<div class="table-scroll"><table><thead><tr><th>Nom</th><th>Sport</th><th>Distance</th><th>D+</th><th>Origine</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>`;
   }
-  api().then((r) => { list = r.routes; render(); }).catch((e) => {
+  const loaded = api().then((r) => { list = r.routes; render(); });
+  // Utilisé par le générateur (« Parcours connu »).
+  RouteTool.library = {
+    list: () => loaded.then(() => list, () => []),
+    get: (id) => api(`/${id}`),
+  };
+  loaded.catch((e) => {
     $('libraryCount').textContent = 'indisponible';
     $('libraryList').innerHTML = `<p class="alert alert-warning">${escHtml(e.message)}</p>`;
   });

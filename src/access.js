@@ -35,7 +35,7 @@ const accountOf = (session) => (session && accounts().find((a) => a.user === ses
 
 // ── Compte athlète : tout ce qui n'est pas listé est refusé ──────────────────────────────────
 const MOVE = /^\/planning\/event\/[\w-]+\/update$/;
-const ACTIVITY = /^\/planning\/activity\/([\w-]+)\/intervals$/;
+const ACTIVITY = /^\/(?:planning\/activity\/([\w-]+)\/intervals|map\/activity\/([\w-]+)\/route)$/;
 const READ = [
   /^\/dashboard-data$/,
   /^\/dashboard\/(compare|export-csv)$/,
@@ -64,7 +64,7 @@ const isMove = (patch) => Boolean(patch) && typeof patch === 'object'
 async function ownsActivities(path, req, athleteId) {
   const apiKey = process.env.INTERVALS_API_KEY || '';
   const activity = path.match(ACTIVITY);
-  if (activity) return (await fetchActivity(apiKey, activity[1])).icu_athlete_id === athleteId;
+  if (activity) return (await fetchActivity(apiKey, activity[1] || activity[2])).icu_athlete_id === athleteId;
   if (path === '/map/tracks') {
     const own = new Set((await getHeatmapActivities(apiKey, athleteId)).map((a) => a.id));
     return String(req.query.ids || '').split(',').filter(Boolean).every((id) => own.has(id));
