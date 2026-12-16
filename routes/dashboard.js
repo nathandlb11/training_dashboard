@@ -27,13 +27,20 @@ function requireWidgetToken(req, res, next) {
   return res.status(401).json({ error: 'Token invalide ou manquant.' });
 }
 
+/** Date de fin d'analyse demandée (option), sinon aujourd'hui ; jamais dans le futur. */
+function parseHistoryEnd(req, today) {
+  const end = String(req.query.historyEnd || '');
+  const valid = /^\d{4}-\d{2}-\d{2}$/.test(end) && !Number.isNaN(Date.parse(end));
+  return valid && end < today ? end : today;
+}
+
 function parseQuery(req) {
   const today = todayIso();
   return {
     athleteId: req.query.athleteId || '0',
     historyStart: req.query.historyStart || addDaysIso(today, -180),
-    // Toujours jusqu'à aujourd'hui / la dernière activité : non paramétrable par l'utilisateur.
-    historyEnd: today,
+    historyEnd: parseHistoryEnd(req, today),
+    today,
     types: req.query.types ? String(req.query.types).split(',').filter(Boolean) : undefined,
     // Pas de paramètre utilisateur : fenêtre large pour couvrir automatiquement toutes les
     // semaines déjà planifiées sur Intervals.icu (le calcul en aval s'arrête de toute façon à la
@@ -162,7 +169,7 @@ router.get('/api/dashboard/export-csv', async (req, res) => {
   try {
     const athleteId = req.query.athleteId || '0';
     const historyStart = req.query.historyStart || addDaysIso(todayIso(), -180);
-    const historyEnd = todayIso();
+    const historyEnd = parseHistoryEnd(req, todayIso());
 
     const raw = await fetchIntervalsEvents(apiKey, historyStart, historyEnd, athleteId);
     const activities = prepareActivities(raw);

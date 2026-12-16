@@ -155,12 +155,7 @@ function buildForecast(rawFutureEvents) {
     .map(([date, foster_load]) => ({ date, foster_load }))
     .sort((a, b) => compareIso(a.date, b.date));
 
-  const notes = rows
-    .filter((r) => r.date && r.category === 'NOTE')
-    .map((r) => ({ date: r.date, name: r.name || '' }))
-    .sort((a, b) => compareIso(a.date, b.date));
-
-  return { forecastDaily, totalPlannedDaily, raceEvents, planRunWeekly, planBikeWeekly, planBikeKjWeekly, planRaceWeekly, notes, debugRaw };
+  return { forecastDaily, totalPlannedDaily, raceEvents, planRunWeekly, planBikeWeekly, planBikeKjWeekly, planRaceWeekly, debugRaw };
 }
 
 /**
@@ -1614,7 +1609,12 @@ async function buildDashboardData({
 }) {
   // Toutes les lectures indépendantes partent en même temps : les appels faits plus bas (calendrier,
   // profil, bien-être) retrouvent la requête déjà en cours ou sa réponse en cache.
-  const forecastEnd = addDaysIso(weekStartMonday(todayIso()), forecastWeeks * 7 - 1);
+  // Date de fin d'analyse passée : tout s'arrête à cette date, sans projection des séances planifiées.
+  const pastEnd = compareIso(historyEnd, todayIso()) < 0;
+  if (compareIso(historyEnd, historyStart) < 0) {
+    return { empty: true, message: "La date de fin d'analyse doit être postérieure à la date de début." };
+  }
+  const forecastEnd = pastEnd ? historyEnd : addDaysIso(weekStartMonday(todayIso()), forecastWeeks * 7 - 1);
   const ignore = () => {};
   fetchCalendarEvents(apiKey, historyStart, forecastEnd, athleteId).catch(ignore);
   fetchAthleteProfile(apiKey, athleteId).catch(ignore);
@@ -1651,7 +1651,7 @@ async function buildDashboardData({
   // ------------------------------------------------------------
   // Prévisionnel (séances planifiées + courses)
   // ------------------------------------------------------------
-  let forecast = { forecastDaily: [], totalPlannedDaily: [], raceEvents: [], planRunWeekly: new Map(), planBikeWeekly: new Map(), planRaceWeekly: new Map(), notes: [], debugRaw: [] };
+  let forecast = { forecastDaily: [], totalPlannedDaily: [], raceEvents: [], planRunWeekly: new Map(), planBikeWeekly: new Map(), planRaceWeekly: new Map(), debugRaw: [] };
   let forecastError = null;
   let futureRaw = [];
   try {
@@ -1673,7 +1673,7 @@ async function buildDashboardData({
 
   // Charge totale planifiée (pas seulement le "reste à faire") : la semaine en cours doit refléter
   // le plan complet dans l'ACWR prévisionnel, y compris les séances planifiées déjà réalisées.
-  const forecastWeekly = calculateForecastAcwr(dfUntilPeriodEnd, forecast.totalPlannedDaily);
+  const forecastWeekly = pastEnd ? [] : calculateForecastAcwr(dfUntilPeriodEnd, forecast.totalPlannedDaily);
 
   // ------------------------------------------------------------
   // CAP — km / D+ / heures hebdomadaires
@@ -1737,7 +1737,7 @@ async function buildDashboardData({
 
   const forecastOnly = forecastWeekly.filter((w) => w.is_forecast);
 
-  const acwrByWeek = new Map(forecastWeekly.map((w) => [w.week, w.acwr]));
+  const acwrByWeek = new Map((pastEnd ? loadMetrics : forecastWeekly).map((w) => [w.week, w.acwr]));
   const raceMarkers = forecast.raceEvents
     .map((r) => ({ week: weekStartMonday(r.date), name: r.name }))
     .filter((r) => acwrByWeek.has(r.week) && acwrByWeek.get(r.week) != null)
@@ -1746,7 +1746,7 @@ async function buildDashboardData({
   // Barres de charge hebdo : réelle pour les semaines déjà vécues, planifiée pour les jours pas
   // encore vécus. Sur la semaine en cours les deux coexistent (déjà réalisé + reste planifié),
   // empilées pour visualiser la charge totale prévue de la semaine.
-  const today = todayIso();
+  const today = pastEnd ? historyEnd : todayIso();
   const realWeeklyMap = new Map(loadMetrics.map((m) => [m.week, m.weekly_load]));
   // Charge chronique "actuelle" indépendante de la période affichée : pEnd (donc metricsDisplay)
   // s'arrête à la dernière activité réelle, qui peut être ancienne si l'athlète (souvent un
@@ -1768,7 +1768,7 @@ async function buildDashboardData({
   // Donc on exclut aussi toute date qui a déjà une activité réelle enregistrée, peu importe le lien.
   const realActivityDates = new Set(df.filter((a) => a.date && a.foster_load > 0).map((a) => a.date));
   const futureDaily = forecast.forecastDaily.filter(
-    (d) => compareIso(d.date, today) >= 0 && !realActivityDates.has(d.date)
+    (d) => !pastEnd && compareIso(d.date, today) >= 0 && !realActivityDates.has(d.date)
   );
   const plannedWeeklyMap = groupSum(futureDaily, (d) => weekStartMonday(d.date), (d) => d.foster_load);
   // Charge planifiée totale de la semaine (réalisée ou non), pour comparer en direct le
@@ -1790,7 +1790,7 @@ async function buildDashboardData({
       real: loadBarWeeks.map((w) => realWeeklyMap.get(w) || 0),
       planned: loadBarWeeks.map((w) => plannedWeeklyMap.get(w) || 0),
       plannedTotal: loadBarWeeks.map((w) => plannedTotalWeeklyMap.get(w) || 0),
-      currentWeek: weekStartMonday(today),
+      currentWeek: pastEnd ? null : weekStartMonday(today),
     },
     forecast: {
       weeks: forecastOnly.map((w) => w.week),
@@ -1804,7 +1804,8 @@ async function buildDashboardData({
   // TRIMP (+ planifié) / zones FC / zones puissance / Efficiency Factor / HRV+RHR
   // ------------------------------------------------------------
   const canonicalWeeks = metricsDisplay.map((m) => m.week);
-  const plannedTrimpByWeek = buildPlannedTrimpByWeek(futureRaw, dfUntilPeriodEnd, realActivityDates, today);
+  const upcomingRaw = pastEnd ? [] : futureRaw;
+  const plannedTrimpByWeek = buildPlannedTrimpByWeek(upcomingRaw, dfUntilPeriodEnd, realActivityDates, today);
   const trimpChart = buildTrimpChart(dfUntilPeriodEnd, loadBarWeeks, plannedTrimpByWeek);
   const efficiencyChart = buildEfficiencyChart(f, canonicalWeeks);
 
@@ -1819,7 +1820,7 @@ async function buildDashboardData({
     // Défensif : ces métriques ne doivent jamais faire échouer tout le dashboard (ex: compte sans
     // accès au profil / au bien-être, ou API momentanément indisponible).
   }
-  const plannedCtx = { futureRaw, today, realActivityDates };
+  const plannedCtx = { futureRaw: upcomingRaw, today, realActivityDates };
   const hrZoneChart = buildHrZoneChart(f, canonicalWeeks, plannedCtx, athleteProfile);
   const powerZoneChart = buildPowerZoneChart(f, canonicalWeeks, athleteProfile, plannedCtx);
   let paceZoneChart = null;
@@ -1831,7 +1832,7 @@ async function buildDashboardData({
 
   return {
     empty: false,
-    meta: { minDate, maxDate, allTypes, selectedTypes, periodStart: pStart, periodEnd: pEnd },
+    meta: { minDate, maxDate, allTypes, selectedTypes, periodStart: pStart, periodEnd: pEnd, pastEnd },
     kpis,
     dailyAcwrChart,
     capChart,
@@ -1844,7 +1845,6 @@ async function buildDashboardData({
     efficiencyChart,
     wellnessChart,
     currentWeekSessions,
-    notes: forecast.notes,
     forecastError,
   };
 }

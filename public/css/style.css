@@ -1126,7 +1126,7 @@ hr.sep { border-top-color: var(--border-soft); }
 .pending-banner { border-radius: var(--radius); }
 .cycle-week-card, .plan-day { border-color: var(--border-soft); }
 
-@media (max-width: 860px) {
+@media (max-width: 1060px) {
   .topbar-inner { grid-template-columns: auto 1fr; }
   .tabs { grid-column: 1 / -1; grid-row: 2; justify-self: stretch; justify-content: center; }
   .tab { flex: 1; justify-content: center; }
@@ -1525,3 +1525,75 @@ main,
   .topbar .tab { padding-left: 6px; padding-right: 6px; }
   .topbar .tab svg { display: none; }
 }
+
+/* Dashboard : deux graphiques par ligne sur ordinateur, le dernier en pleine largeur s'il reste seul */
+.toolbar .switch { min-height: 36px; }
+.dash-charts { row-gap: 0; }
+.acwr-tile:only-child { grid-column: span 2; }
+.dash-charts > .card { min-width: 0; }
+.dash-charts > .card:last-child:nth-child(odd) { grid-column: 1 / -1; }
+@media (pointer: coarse) and (max-height: 500px) {
+  .dash-charts { grid-template-columns: minmax(0, 1fr); }
+}
+
+/* Téléphone (portrait ou paysage) : ni KPI du dashboard, ni graphiques du calendrier (voir planning.js) */
+@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
+  .kpis, #chartCard { display: none; }
+}
+
+/* ── Onglet Claude ────────────────────────────────────────────── */
+main.coach-page { max-width: 860px; min-height: calc(100vh - 70px); min-height: calc(100dvh - 70px); display: flex; flex-direction: column; padding-bottom: 12px; }
+.coach-head { display: flex; justify-content: space-between; align-items: flex-end; gap: 12px; margin-bottom: 18px; }
+.coach-log { display: flex; flex-direction: column; gap: 18px; flex: 1; }
+.coach-log:empty { flex: 0; }
+.coach-msg { min-width: 0; line-height: 1.6; font-size: 0.94rem; overflow-wrap: anywhere; }
+.coach-msg.is-user { align-self: flex-end; max-width: 85%; white-space: pre-wrap; background: var(--panel-3); border-radius: 16px 16px 4px 16px; padding: 10px 14px; }
+.coach-text > :first-child { margin-top: 0; }
+.coach-text > :last-child { margin-bottom: 0; }
+.coach-text { margin-bottom: 12px; }
+.coach-text p, .coach-text ul, .coach-text ol { margin: 0 0 10px; }
+.coach-text ul, .coach-text ol { padding-left: 22px; }
+.coach-text li { margin: 3px 0; }
+.coach-text h1, .coach-text h2, .coach-text h3, .coach-text h4 { font-size: 1rem; margin: 18px 0 6px; padding: 0; border: 0; }
+.coach-table { overflow-x: auto; margin: 0 0 12px; }
+.coach-table td, .coach-table th { padding: 7px 10px; font-variant-numeric: tabular-nums; }
+.coach-status, .coach-dim { color: var(--text-dim); font-size: 0.84rem; margin: 0; }
+.coach-status { animation: coach-pulse 1.4s ease-in-out infinite; }
+@keyframes coach-pulse { 50% { opacity: 0.45; } }
+@media (prefers-reduced-motion: reduce) { .coach-status { animation: none; } }
+.coach-error { color: var(--red); font-size: 0.86rem; margin: 6px 0 0; }
+.coach-cost { color: var(--text-faint); font-size: 0.74rem; margin: 4px 0 0; }
+.coach-ideas { display: flex; flex-wrap: wrap; gap: 8px; margin: auto 0 14px; }
+.coach-form {
+  position: sticky; bottom: max(10px, env(safe-area-inset-bottom)); z-index: 5;
+  display: flex; align-items: flex-end; gap: 8px; margin-top: 18px; padding: 8px;
+  background: var(--panel); border: 1px solid var(--border-strong); border-radius: 16px; box-shadow: var(--shadow-md);
+}
+.coach-form:focus-within { border-color: var(--accent-2); }
+.coach-form textarea, [data-theme="light"] .coach-form textarea {
+  flex: 1; min-width: 0; resize: none; border: 0; background: none; box-shadow: none; outline: none;
+  color: var(--text); font: inherit; font-size: 1rem; line-height: 1.45; padding: 8px; max-height: 200px;
+}
+.coach-note { margin: 8px 0 0; text-align: center; font-size: 0.74rem; }
+.coach-plan { background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius-lg); padding: 4px 16px 14px; margin: 0 0 14px; }
+.coach-session { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; padding: 12px 0; border-bottom: 1px solid var(--border-soft); }
+.coach-session-info { display: flex; flex-direction: column; gap: 3px; min-width: 0; flex: 1; }
+.coach-session details { font-size: 0.82rem; color: var(--text-dim); }
+.coach-session summary { cursor: pointer; }
+.coach-session pre { white-space: pre-wrap; margin: 6px 0 0; font-size: 0.8rem; }
+.coach-zones { display: flex; gap: 2px; height: 5px; max-width: 260px; margin: 4px 0; }
+.coach-zones span { border-radius: 2px; flex-basis: 0; min-width: 2px; }
+.coach-plan-foot { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; padding-top: 12px; }
+.coach-plan-foot .coach-dim { white-space: pre-line; }
+/* Barre du haut à 5 onglets : tout tient dans la largeur du téléphone */
+@media (max-width: 640px) {
+  .topbar-inner { grid-template-columns: auto minmax(0, 1fr); }
+  .topbar-right { min-width: 0; max-width: 100%; gap: 8px; }
+  .topbar .athlete-picker { min-width: 0; flex: 0 1 auto; }
+  .topbar .nav-athlete-select { min-width: 0; width: 100%; text-overflow: ellipsis; }
+  .topbar .tabs { min-width: 0; }
+  .topbar .tab { min-width: 0; flex: 1 1 auto; padding-left: 2px; padding-right: 2px; font-size: 0.78rem; }
+  .coach-head .btn-ghost { flex: none; }
+  .coach-head .page-subtitle { display: none; }
+}
+.coach-page [hidden] { display: none !important; }

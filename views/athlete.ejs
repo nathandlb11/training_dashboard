@@ -24,7 +24,7 @@
             <button type="button" class="active" data-sport="run">🏃 Course à pied</button>
             <button type="button" data-sport="ride">🚴 Vélo</button>
           </div>
-          <div class="segmented" id="viewSwitch" role="group" aria-label="Vue">
+          <div class="segmented" id="viewSwitch" role="group" aria-label="Vue"<% if (readOnly) { %> style="display:none;"<% } %>>
             <button type="button" class="active" data-view="settings">Paramètres</button>
             <button type="button" data-view="tests">Tests</button>
           </div>

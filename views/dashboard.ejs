@@ -18,7 +18,16 @@
             <label for="historyStart">Début d'analyse</label>
             <input type="date" id="historyStart" value="<%= params.historyStart %>" />
           </div>
-          <button type="button" class="btn-ghost" id="toggleNotesBtn" style="display:none;">Afficher les notes</button>
+          <% const endOn = params.historyEnd < params.today; %>
+          <div class="field" id="historyEndField" style="<%= endOn ? '' : 'display:none;' %>">
+            <label for="historyEnd">Fin d'analyse</label>
+            <input type="date" id="historyEnd" value="<%= params.historyEnd %>" min="<%= params.historyStart %>" max="<%= params.today %>" autocomplete="off" />
+          </div>
+          <label class="switch" title="Arrêter l'analyse à une date passée, sans les projections">
+            <input type="checkbox" id="historyEndToggle" autocomplete="off" <%= endOn ? 'checked' : '' %> />
+            <span class="switch-track"></span>
+            <span>Date de fin</span>
+          </label>
           <button type="button" class="btn-ghost" id="exportCsvBtn">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
             Exporter CSV
@@ -44,7 +53,7 @@
   </main>
 
   <script>
-    window.__BOOTSTRAP__ = <%- JSON.stringify({ params, data: bootstrapData, widgetToken: typeof widgetToken !== 'undefined' ? widgetToken : '' }) %>;
+    window.__BOOTSTRAP__ = <%- JSON.stringify({ readOnly, params, data: bootstrapData, widgetToken: typeof widgetToken !== 'undefined' ? widgetToken : '' }) %>;
   </script>
   <script defer src="/vendor/format.js?v=<%= assetV %>"></script>
   <script defer src="/js/dashboard.js?v=<%= assetV %>"></script>

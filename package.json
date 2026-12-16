@@ -9,6 +9,7 @@
     "dev": "node --watch server.js"
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "^1.21.0",
     "axios": "^1.7.7",
     "compression": "^1.8.2",
     "dotenv": "^16.4.5",

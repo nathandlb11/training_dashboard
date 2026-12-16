@@ -1503,8 +1503,16 @@
     if (!chartHidden) renderLoadChart();
   }
 
+  // Graphiques absents du compte athlète, et masqués sur téléphone (même règle que dans style.css).
+  const phone = window.matchMedia('(max-width: 640px), (pointer: coarse) and (max-height: 500px)');
+  phone.addEventListener('change', () => renderLoadChart());
+
   async function renderLoadChart() {
-    if (chartHidden) return;
+    if (chartHidden || readOnly || phone.matches) {
+      // Mois à venir chargés quand même : les bandeaux de semaine (charge, ACWR prévu) en dépendent.
+      prefetchHorizonMonths(getPlanWeeks(CHART_HORIZON_WEEKS));
+      return;
+    }
     if (!window.Chart) {
       await new Promise((resolve, reject) => {
         const s = document.createElement('script');

@@ -4,14 +4,14 @@
 
   const boot = window.__BOOTSTRAP__ || { params: {}, data: null };
   const charts = {}; // registre des instances Chart.js pour destroy/recreate
-  let showNotes = false;
-  let notesCount = 0;
 
   const els = {
     athlete: document.getElementById('athleteSelect'),
     historyStart: document.getElementById('historyStart'),
     content: document.getElementById('dashboard-content'),
-    toggleNotesBtn: document.getElementById('toggleNotesBtn'),
+    historyEnd: document.getElementById('historyEnd'),
+    historyEndField: document.getElementById('historyEndField'),
+    historyEndToggle: document.getElementById('historyEndToggle'),
     exportCsvBtn: document.getElementById('exportCsvBtn'),
   };
 
@@ -19,16 +19,9 @@
 
   if (els.exportCsvBtn) {
     els.exportCsvBtn.addEventListener('click', () => {
+      if (!checkEndDate()) return;
       const qs = new URLSearchParams(currentParams()).toString();
       window.location.href = `/api/dashboard/export-csv?${qs}`;
-    });
-  }
-
-  if (els.toggleNotesBtn) {
-    els.toggleNotesBtn.addEventListener('click', () => {
-      showNotes = !showNotes;
-      els.toggleNotesBtn.textContent = `${showNotes ? 'Masquer les notes' : 'Afficher les notes'} (${notesCount})`;
-      Object.values(charts).forEach((c) => c.update('none'));
     });
   }
 
@@ -36,65 +29,6 @@
   const HR_ZONE_COLORS = ['#3b82f6', '#94a3b8', '#eab308', '#ef4444']; // FC : Z1 / Z2-Z3 zone grise / Z4 / Z5-Z7
   let hrZoneSelection = null; // Set<string> des sports cochés pour le graphique zones FC (null = pas encore initialisé)
   const PACE_ZONE_COLORS = ['#3b82f6', '#94a3b8', '#f59e0b', '#ef4444']; // EF / zone grise / sub-seuil / VO2 (allure, puissance, combiné)
-
-  // Bandes horizontales colorées pour chaque note Intervals.icu (s'étend jusqu'à la note suivante)
-  const NOTE_BAND_COLORS = [
-    ['rgba(100,150,255,0.06)', 'rgba(100,150,255,0.30)'],
-    ['rgba(255,170,80,0.06)', 'rgba(255,170,80,0.30)'],
-    ['rgba(80,220,130,0.06)', 'rgba(80,220,130,0.30)'],
-    ['rgba(220,80,80,0.06)', 'rgba(220,80,80,0.30)'],
-    ['rgba(200,100,255,0.06)', 'rgba(200,100,255,0.30)'],
-  ];
-  const notePlugin = {
-    id: 'noteLines',
-    afterDraw(chart) {
-      if (!showNotes) return;
-      const notes = chart.options.plugins.noteLines?.notes;
-      if (!notes || !notes.length) return;
-      const { ctx, chartArea, scales } = chart;
-      const xScale = scales.x;
-      ctx.save();
-      ctx.font = '10px sans-serif';
-      notes.forEach((note, idx) => {
-        const x1 = xScale.getPixelForValue(new Date(note.date).getTime());
-        const next = notes[idx + 1];
-        const x2 = next ? xScale.getPixelForValue(new Date(next.date).getTime()) : chartArea.right;
-        if (x2 < chartArea.left || x1 > chartArea.right) return;
-        const sx = Math.max(x1, chartArea.left);
-        const ex = Math.min(x2, chartArea.right);
-        const [fill, border] = NOTE_BAND_COLORS[idx % NOTE_BAND_COLORS.length];
-        ctx.fillStyle = fill;
-        ctx.fillRect(sx, chartArea.top, ex - sx, chartArea.bottom - chartArea.top);
-        ctx.beginPath();
-        ctx.moveTo(sx, chartArea.top);
-        ctx.lineTo(sx, chartArea.bottom);
-        ctx.strokeStyle = border;
-        ctx.lineWidth = 1.5;
-        ctx.stroke();
-        const bandWidth = ex - sx - 8;
-        if (bandWidth > 10) {
-          ctx.fillStyle = border;
-          // Couper le texte en mots et empiler les lignes dans la largeur disponible
-          const words = note.name.split(' ');
-          let line = '';
-          let lineY = chartArea.top + 12;
-          for (const word of words) {
-            const test = line ? `${line} ${word}` : word;
-            if (ctx.measureText(test).width > bandWidth && line) {
-              ctx.fillText(line, sx + 4, lineY);
-              line = word;
-              lineY += 13;
-            } else {
-              line = test;
-            }
-          }
-          if (line) ctx.fillText(line, sx + 4, lineY);
-        }
-      });
-      ctx.restore();
-    },
-  };
-  Chart.register(notePlugin);
 
   function debounce(fn, ms) {
     let t;
@@ -118,8 +52,15 @@
       athleteId: els.athlete ? els.athlete.value : boot.params.athleteId || '0',
       historyStart: els.historyStart.value,
     };
+    if (els.historyEndToggle.checked) params.historyEnd = els.historyEnd.value;
     if (boot.widgetToken) params.token = boot.widgetToken;
     return params;
+  }
+
+  /** Date de fin (si activée) entre le début d'analyse et aujourd'hui ; sinon le navigateur l'indique. */
+  function checkEndDate() {
+    els.historyEnd.min = els.historyStart.value;
+    return !els.historyEndToggle.checked || els.historyEnd.reportValidity();
   }
 
   async function fetchData(params) {
@@ -151,13 +92,22 @@
   }, 350);
 
   function onFilterChange() {
+    if (!checkEndDate()) return;
     // Les graphiques affichés appartiennent à l'ancienne sélection : on les grise immédiatement.
     els.content.classList.add('is-loading');
     requestSeq++; // invalide toute requête déjà en vol
     runFilterChange();
   }
 
-  [els.athlete, els.historyStart].filter(Boolean).forEach((el) => el.addEventListener('change', onFilterChange));
+  [els.athlete, els.historyStart, els.historyEnd].filter(Boolean).forEach((el) => el.addEventListener('change', onFilterChange));
+
+  els.historyEndToggle.addEventListener('change', () => {
+    const on = els.historyEndToggle.checked;
+    els.historyEndField.style.display = on ? '' : 'none';
+    if (on && !els.historyEnd.value) els.historyEnd.value = els.historyEnd.max;
+    // Fin = aujourd'hui : même analyse qu'avec l'option désactivée, rien à recharger.
+    if (els.historyEnd.value !== els.historyEnd.max) onFilterChange();
+  });
 
   function destroyChart(id) {
     if (charts[id]) {
@@ -217,6 +167,7 @@
   // Graphique 1 — ACWR journalier (7j glissants / 28j précédents) + projection
   // ------------------------------------------------------------
   const PROJECTION_HORIZON_DAYS = 28;
+  const PLAN_LABELS = new Set(['Charge planifiée', 'ACWR projeté']); // sans objet avec une date de fin passée
 
   function acwrColor(v) {
     if (v == null) return 'var(--text-faint)';
@@ -252,6 +203,9 @@
         <div class="sub">${sub}</div>
       </div>`;
     const chronicTxt = t.chronic != null ? ` / ${Math.round(t.chronic)}` : '';
+    if (data.meta.pastEnd) {
+      return `<div class="acwr-widget">${tile(`ACWR au ${formatFr(t.date)}`, t.acwr, `7j : ${Math.round(t.acute)}${chronicTxt}`)}</div>`;
+    }
     return `
       <div class="acwr-widget">
         ${tile('ACWR du jour', t.acwr, `7j : ${Math.round(t.acute)}${chronicTxt}`)}
@@ -329,14 +283,13 @@
     ];
 
     charts.dailyAcwr = new Chart(el.getContext('2d'), {
-      data: { datasets },
+      data: { datasets: data.meta.pastEnd ? datasets.filter((d) => !PLAN_LABELS.has(d.label)) : datasets },
       options: {
         responsive: true,
         maintainAspectRatio: false,
         interaction: { mode: 'index', intersect: false },
         plugins: {
           legend: { labels: { color: '#d4d4d8', filter: (item) => item.text !== '' } },
-          noteLines: { notes: data.notes || [] },
           tooltip: {
             filter: (item) => item.dataset.label !== '' && item.dataset.label !== 'Zone 1,0 – 1,3' && item.raw.y != null,
             callbacks: {
@@ -523,7 +476,6 @@
         interaction: { mode: 'x', intersect: false },
         plugins: {
           legend: { labels: { color: '#d4d4d8' } },
-          noteLines: { notes: data.notes || [] },
           tooltip: {
             callbacks: {
               label: (ctx) => {
@@ -646,7 +598,6 @@
         interaction: { mode: 'x', intersect: false },
         plugins: {
           legend: { labels: { color: '#d4d4d8' } },
-          noteLines: { notes: data.notes || [] },
           tooltip: {
             callbacks: {
               label: (ctx) => {
@@ -1096,28 +1047,14 @@
       if (g.kind === 'run') runSubSelection = sel; else bikeSubSelection = sel;
     });
 
-    const runCaption = () =>
-      `Allure réelle — temps classé seconde par seconde en % de la vitesse au seuil en vigueur lors de chaque sortie${
-        paceSrc && paceSrc.refs && paceSrc.refs.current ? ` (actuel : ${fmtSecPerKm(paceSrc.refs.current)}/km)` : ''
-      }. Pointillés = changement d'allure seuil${
-        pace && pace.recomputedCount ? `. ${pace.recomputedCount} sortie(s) antérieure(s) au réglage du seuil dans Intervals.icu calculée(s) avec la plus ancienne allure seuil connue` : ''
-      }${
-        pace && pace.approxCount ? `. ${pace.approxCount} sortie(s) sans flux de vitesse : répartition approchée depuis les zones Intervals.icu` : ''
-      }.${plannedCaption(pace && pace.planned, 'CAP')}`;
-    const bikeCaption = () =>
-      `Paliers en % de la FTP vélo en vigueur lors de chaque sortie${
-        bike && bike.refs && bike.refs.current ? ` (actuelle : ${bike.refs.current} W)` : ''
-      } : les semaines avant un test restent sur l'ancienne FTP. Pointillés = changement de FTP.${plannedCaption(bike && bike.planned, 'vélo')}`;
 
     if (withRun && !withBike) {
       // --- CAP seule : ancien graphique "zones d'allure"
-      caption.textContent = runCaption();
       draw = () =>
         drawStackedZoneChart('combinedZone', 'chart-combined', pace.weeks, pace.zoneIds, paceZoneLabels(pace), PACE_ZONE_COLORS,
           paceSrc.rows, runSubSelection, paceSrc.refs, (sec) => `seuil ${fmtSecPerKm(sec)}/km`, pace.planned, { coherence: true });
     } else if (withBike && !withRun) {
       // --- Vélo seul : ancien graphique "zones de puissance — Vélo"
-      caption.textContent = bikeCaption();
       draw = () =>
         drawStackedZoneChart('combinedZone', 'chart-combined', bike.weeks, bike.zoneIds, pctZoneLabels(bike.zoneIds, bike.pctBounds || [75, 90, 100], 'FTP'), PACE_ZONE_COLORS,
           bike.rows, bikeSubSelection, bike.refs, (w) => `FTP ${w} W`, bike.planned, { coherence: true });
@@ -1130,7 +1067,7 @@
         ...tag(bike && bike.planned && bike.planned.rows, 'Vélo', bikeSubSelection),
       ];
       const weeks = [...new Set([...((pace && pace.weeks) || []), ...((bike && bike.weeks) || [])])].sort();
-      caption.textContent = `CAP : zones d'allure de l'athlète (≤ ${((pace && pace.pctBounds) || [75, 90, 101]).join(' / ')} % de la vitesse seuil). Vélo : zones de puissance de l'athlète (${((bike && bike.pctBounds) || [75, 90, 100]).join(' / ')} % FTP). Références propres à chaque sortie. Barres claires = projection des séances planifiées.`;
+      caption.textContent = `CAP : zones d'allure de l'athlète (≤ ${((pace && pace.pctBounds) || [75, 90, 101]).join(' / ')} % de la vitesse seuil). Vélo : zones de puissance de l'athlète (${((bike && bike.pctBounds) || [75, 90, 100]).join(' / ')} % FTP). Références propres à chaque sortie.${data.meta.pastEnd ? '' : ' Barres claires = projection des séances planifiées.'}`;
       // Détail CAP / Vélo pour les zones jaune et rouge uniquement.
       const afterLabel = (ctx) => {
         const ds = ctx.dataset;
@@ -1409,13 +1346,12 @@
     }
 
     charts.acwr = new Chart(el.getContext('2d'), {
-      data: { datasets },
+      data: { datasets: data.meta.pastEnd ? datasets.filter((d) => !PLAN_LABELS.has(d.label)) : datasets },
       options: {
         responsive: true,
         maintainAspectRatio: false,
         plugins: {
           legend: { labels: { color: '#d4d4d8', filter: (item) => item.text !== '' } },
-          noteLines: { notes: data.notes || [] },
           tooltip: {
             callbacks: {
               label: (ctx) => {
@@ -1949,11 +1885,13 @@
       return;
     }
 
+    // Compte athlète : vue allégée, sans KPI, ACWR, TRIMP ni Efficiency Factor.
+    const full = !boot.readOnly;
     els.content.innerHTML = `
-      ${renderKpis(data)}
+      ${full ? renderKpis(data) : ''}
 
-      <div class="grid-2">
-        <div class="card">
+      <div class="grid-2 dash-charts">
+        ${full ? `<div class="card">
           <h3 class="card-title">ACWR — Acute:Chronic Workload Ratio</h3>
           <div class="chart-wrap"><canvas id="chart-acwr"></canvas></div>
           <p class="caption">${chronicLoadCaption(data.acwrChart)}</p>
@@ -1963,26 +1901,19 @@
           ${renderDailyAcwrWidget(data)}
           <div class="chart-wrap"><canvas id="chart-daily-acwr"></canvas></div>
           <p class="alert alert-info" id="daily-acwr-empty" style="display:none;">Pas assez d'historique : l'ACWR journalier nécessite 35 jours d'activités (7 + 28).</p>
-          <p class="caption">Pointillés = projection à partir des séances planifiées restantes.</p>
+          ${data.meta.pastEnd ? '' : '<p class="caption">Pointillés = projection à partir des séances planifiées restantes.</p>'}
         </div>
-      </div>
-
-
-      <div class="grid-2">
         <div class="card">
           <h3 class="card-title">TRIMP hebdomadaire</h3>
           <div class="chart-wrap"><canvas id="chart-trimp"></canvas></div>
-          <p class="caption">2e mesure de charge, en complément du Foster/sRPE. Barres claires = TRIMP planifié estimé (pas de FC prévisionnelle réelle).</p>
-        </div>
+          <p class="caption">2e mesure de charge, en complément du Foster/sRPE.${data.meta.pastEnd ? '' : ' Barres claires = TRIMP planifié estimé (pas de FC prévisionnelle réelle).'}</p>
+        </div>` : ''}
         <div class="card">
           <h3 class="card-title">HRV et FC de repos quotidiennes</h3>
           <div class="chart-wrap" id="wellness-wrap"><canvas id="chart-wellness"></canvas></div>
           <p class="alert alert-info" id="wellness-empty" style="display:none;">Aucune donnée HRV / FC de repos disponible sur la période sélectionnée (nécessite un capteur synchronisé sur Intervals.icu).</p>
           <p class="caption" id="wellness-caption"></p>
         </div>
-      </div>
-
-      <div class="grid-2">
         <div class="card">
           <h3 class="card-title">CAP — Km, D+ et heures hebdomadaires</h3>
           <div class="checkbox-group" id="cap-toggles"></div>
@@ -1995,31 +1926,28 @@
           <div class="chart-wrap"><canvas id="chart-bike"></canvas></div>
           <p class="alert alert-info" id="bike-empty" style="display:none;">Aucune activité vélo sur la période sélectionnée.</p>
         </div>
-      </div>
-
-      <div class="card">
-        <h3 class="card-title">Temps hebdomadaire dans les zones FC</h3>
-        <div class="checkbox-group" id="hrzone-filters"></div>
-        <div class="chart-wrap" id="hrzone-wrap"><canvas id="chart-hrzone"></canvas></div>
-        <p class="alert alert-info" id="hrzone-empty" style="display:none;">Aucune donnée de zones FC sur la période sélectionnée.</p>
-        <p class="caption" id="hrzone-caption"></p>
-      </div>
-
-      <div class="card" id="combined-card">
-        <div class="card-head">
-          <h3 class="card-title">Travail par zone — CAP (allure) + Vélo (puissance)</h3>
+        <div class="card">
+          <h3 class="card-title">Temps hebdomadaire dans les zones FC</h3>
+          <div class="checkbox-group" id="hrzone-filters"></div>
+          <div class="chart-wrap" id="hrzone-wrap"><canvas id="chart-hrzone"></canvas></div>
+          <p class="alert alert-info" id="hrzone-empty" style="display:none;">Aucune donnée de zones FC sur la période sélectionnée.</p>
+          <p class="caption" id="hrzone-caption"></p>
         </div>
-        <div class="checkbox-group" id="combined-filters"></div>
-        <div class="subfilters" id="combined-subfilters"></div>
-        <div class="chart-wrap" id="combined-wrap"><canvas id="chart-combined"></canvas></div>
-        <p class="alert alert-info" id="combined-empty" style="display:none;">Aucune donnée d'allure CAP ni de puissance vélo sur la période sélectionnée.</p>
-        <p class="caption" id="combined-caption"></p>
-      </div>
-
-      <div class="card">
-        <h3 class="card-title">Efficiency Factor hebdomadaire</h3>
-        <div class="chart-wrap"><canvas id="chart-ef"></canvas></div>
-        <p class="caption">Vélo : puissance normalisée / FC moyenne (axe gauche). CAP : VAP / FC moyenne (axe droit). Une hausse à intensité comparable traduit une meilleure efficacité aérobie.</p>
+        <div class="card" id="combined-card">
+          <div class="card-head">
+            <h3 class="card-title">Travail par zone — CAP (allure) + Vélo (puissance)</h3>
+          </div>
+          <div class="checkbox-group" id="combined-filters"></div>
+          <div class="subfilters" id="combined-subfilters"></div>
+          <div class="chart-wrap" id="combined-wrap"><canvas id="chart-combined"></canvas></div>
+          <p class="alert alert-info" id="combined-empty" style="display:none;">Aucune donnée d'allure CAP ni de puissance vélo sur la période sélectionnée.</p>
+          <p class="caption" id="combined-caption"></p>
+        </div>
+        ${full ? `<div class="card">
+          <h3 class="card-title">Efficiency Factor hebdomadaire</h3>
+          <div class="chart-wrap"><canvas id="chart-ef"></canvas></div>
+          <p class="caption">Vélo : puissance normalisée / FC moyenne (axe gauche). CAP : VAP / FC moyenne (axe droit). Une hausse à intensité comparable traduit une meilleure efficacité aérobie.</p>
+        </div>` : ''}
       </div>
 
       ${renderCompareCard()}
@@ -2030,23 +1958,18 @@
 
     // Graphiques dessinés quand leur carte approche de l'écran (et non tous d'un coup) : sur
     // téléphone, seuls les premiers sont calculés au chargement.
-    lazyRender('chart-acwr', () => renderAcwrChart(data));
-    lazyRender('chart-daily-acwr', () => renderDailyAcwrChart(data));
-    lazyRender('chart-trimp', () => renderTrimpChart(data));
+    if (full) {
+      lazyRender('chart-acwr', () => renderAcwrChart(data));
+      lazyRender('chart-daily-acwr', () => renderDailyAcwrChart(data));
+      lazyRender('chart-trimp', () => renderTrimpChart(data));
+      lazyRender('chart-ef', () => renderEfficiencyChart(data));
+    }
     lazyRender('chart-wellness', () => renderWellnessChart(data));
     lazyRender('chart-cap', () => renderCapChart(data));
     lazyRender('chart-bike', () => renderBikeChart(data));
     lazyRender('chart-hrzone', () => renderHrZoneChart(data));
     lazyRender('chart-combined', () => renderCombinedZoneChart(data));
-    lazyRender('chart-ef', () => renderEfficiencyChart(data));
     setupCompare();
-
-    if (els.toggleNotesBtn) {
-      notesCount = data.notes ? data.notes.length : 0;
-      els.toggleNotesBtn.style.display = notesCount ? '' : 'none';
-      if (!notesCount) showNotes = false;
-      els.toggleNotesBtn.textContent = `${showNotes ? 'Masquer les notes' : 'Afficher les notes'} (${notesCount})`;
-    }
   }
 
   // Démarrage

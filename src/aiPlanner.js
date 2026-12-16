@@ -3,6 +3,7 @@
 const axios = require('axios');
 const { effectiveRpeForPlanned, sportForWorkoutType } = require('./calculations');
 const { parseDescriptionDurationMinutes, hasRepeatBlock, setDescriptionReps, scaleDescriptionDuration } = require('./format');
+const claude = require('./claude');
 
 const PROVIDER = (process.env.AI_PROVIDER || 'anthropic').toLowerCase();
 const VALID_SPORTS = new Set(['Run', 'Ride', 'Strength']);
@@ -82,30 +83,21 @@ permet de vérifier qu'aucune séance n'a été inventée hors bibliothèque.`;
 
 /** Anthropic (Claude) — nécessite un compte payant / crédits. */
 async function callAnthropic(system, userContent) {
-  const apiKey = process.env.ANTHROPIC_API_KEY || '';
-  if (!apiKey) throw new Error('Clé API Anthropic manquante (ANTHROPIC_API_KEY).');
-
-  const response = await axios.post(
-    'https://api.anthropic.com/v1/messages',
-    {
-      model: process.env.ANTHROPIC_MODEL || 'claude-3-5-sonnet-20241022',
-      max_tokens: 2000,
+  if (!claude.configured()) throw new Error('Clé API Anthropic manquante (ANTHROPIC_API_KEY).');
+  let message;
+  try {
+    message = await claude.getClient().messages.create({
+      model: claude.MODEL,
+      max_tokens: 6000, // réflexion comprise
+      output_config: { effort: 'low' },
       system,
       messages: [{ role: 'user', content: userContent }],
-    },
-    {
-      headers: { 'x-api-key': apiKey, 'anthropic-version': '2023-06-01', 'content-type': 'application/json' },
-      timeout: 45000,
-      validateStatus: () => true,
-    }
-  );
-
-  if (response.status >= 400) {
-    const detail = typeof response.data === 'string' ? response.data.slice(0, 500) : JSON.stringify(response.data).slice(0, 500);
-    throw new Error(`HTTP ${response.status} — ${detail}`);
+    }, { timeout: 55000, maxRetries: 0 });
+  } catch (e) {
+    throw new Error(claude.errorMessage(e));
   }
-  const block = Array.isArray(response.data?.content) && response.data.content.find((b) => b.type === 'text');
-  if (!block?.text) throw new Error('Réponse IA vide ou invalide.');
+  const block = message.content.find((b) => b.type === 'text');
+  if (message.stop_reason !== 'end_turn' || !block) throw new Error('Réponse IA vide ou interrompue. Réessaie.');
   return block.text;
 }
 

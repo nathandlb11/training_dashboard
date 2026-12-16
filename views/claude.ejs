@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <%- include('partials/head', { pageTitle: 'Claude — Training Load Dashboard' }) %>
+</head>
+<body>
+  <%- include('partials/nav') %>
+
+  <main class="coach-page">
+    <% if (apiKeyMissing) { %>
+      <div class="alert alert-info">
+        Renseigne <code>INTERVALS_API_KEY</code> dans le fichier <code>.env</code> à la racine du projet, puis redémarre le serveur.
+      </div>
+    <% } else if (locked) { %>
+      <div class="alert alert-warning">
+        Cet onglet donne accès à tes données et consomme ta clé Claude : il reste désactivé tant que l'appli est en ligne sans connexion.
+        Définis <code>DASHBOARD_USER</code> et <code>DASHBOARD_PASS</code> pour l'activer.
+      </div>
+    <% } else if (claudeMissing) { %>
+      <div class="alert alert-info">
+        Crée une clé API sur <a href="https://platform.claude.com/settings/keys" target="_blank" rel="noopener">platform.claude.com</a>,
+        renseigne-la dans <code>ANTHROPIC_API_KEY</code> (fichier <code>.env</code>, ou variables d'environnement sur Vercel), puis redémarre.
+      </div>
+    <% } else { %>
+      <% if (error) { %><div class="alert alert-error"><%= error %></div><% } %>
+      <div class="coach-head">
+        <div>
+          <h1>Claude</h1>
+          <p class="page-subtitle">Analyse ton entraînement et prépare la suite, à partir de tes données.</p>
+        </div>
+        <button type="button" class="btn-ghost" id="coachNew" hidden>Nouvelle conversation</button>
+      </div>
+
+      <div id="coachLog" class="coach-log" aria-live="polite"></div>
+
+      <div id="coachIdeas" class="coach-ideas" hidden>
+        <button type="button" class="btn-ghost">Comment s'est passée ma semaine ?</button>
+        <button type="button" class="btn-ghost">Analyse ma dernière séance de qualité</button>
+        <button type="button" class="btn-ghost">Suis-je prêt à augmenter la charge ?</button>
+        <button type="button" class="btn-ghost">Propose-moi la semaine prochaine</button>
+      </div>
+
+      <form id="coachForm" class="coach-form">
+        <textarea id="coachInput" rows="1" maxlength="6000" placeholder="Pose ta question…" aria-label="Ta question"></textarea>
+        <button type="submit" id="coachSend">Envoyer</button>
+      </form>
+      <p class="caption coach-note">Tes données d'entraînement et de récupération sont envoyées à l'API Claude, sans ton nom. Claude peut se tromper, et ne remplace pas un avis médical.</p>
+
+      <script>window.__COACH__ = <%- JSON.stringify({ athleteId }) %>;</script>
+      <script defer src="https://cdn.jsdelivr.net/npm/marked@15.0.12/marked.min.js"></script>
+      <script defer src="https://cdn.jsdelivr.net/npm/dompurify@3.2.6/dist/purify.min.js"></script>
+      <script defer src="/vendor/format.js?v=<%= assetV %>"></script>
+      <script defer src="/js/claude.js?v=<%= assetV %>"></script>
+    <% } %>
+  </main>
+</body>
+</html>

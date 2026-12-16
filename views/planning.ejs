@@ -30,7 +30,7 @@
           </div>
 
           <div class="pmc-sticky-wrap" id="pmcStickyWrap">
-            <div class="card" id="chartCard" style="padding:16px 18px;margin-bottom:0;">
+            <div class="card" id="chartCard" style="padding:16px 18px;margin-bottom:0;<%= readOnly ? 'display:none;' : '' %>">
               <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;">
                 <h3 class="card-title" style="margin:0;">Charge hebdo Foster &amp; ACWR · Travail par zone</h3>
                 <button class="btn-ghost btn-sm" id="toggleChartBtn" style="font-size:0.78rem;">📉 Masquer le graphique</button>

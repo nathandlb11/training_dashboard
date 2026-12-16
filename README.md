@@ -19,7 +19,8 @@ filtres interactifs.
   prévisionnel à partir des séances planifiées et marqueurs de courses),
   Efficiency Factor hebdomadaire (vélo : puissance/FC, CAP : GAP/FC), HRV
   et FC de repos quotidiennes (moyenne mobile 7 jours + analyse descriptive
-  de tendance).
+  de tendance). Option « Date de fin » (désactivée par défaut) : arrête l'analyse et
+  l'export CSV à une date passée, sans projection.
 - **Planification & envoi** : bibliothèque de séances (Run/Ride,
   templates simples ou échauffement/répétitions/récup/retour au calme)
   avec génération automatique de la description au format Intervals.icu,
@@ -46,16 +47,15 @@ Le serveur écoute par défaut sur `http://localhost:3000`.
 **Settings → Developer Settings → API Key**. La clé reste côté serveur
 (fichier `.env`), elle n'est jamais envoyée au navigateur.
 
-`ANTHROPIC_API_KEY` (optionnelle) active le bouton « ✨ IA » du
-planificateur de semaine (aide planif) : sans cette clé, le bouton
-reste disponible mais renvoie une erreur explicite, le reste de
-l'application fonctionne normalement. `ANTHROPIC_MODEL` (optionnelle)
-permet de surcharger le modèle utilisé (par défaut
-`claude-3-5-sonnet-20241022`).
+`ANTHROPIC_API_KEY` (optionnelle) active l'onglet Claude et le bouton
+« ✨ IA » du planificateur de semaine (aide planif) : sans clé, le
+bouton renvoie une erreur explicite et le reste de l'application
+fonctionne normalement. `ANTHROPIC_MODEL` (optionnelle) change le
+modèle (par défaut `claude-haiku-5-5`, le moins cher).
 
 Le fournisseur du bouton « ✨ IA » est configurable via `AI_PROVIDER` :
 - `anthropic` (défaut) : Claude, payant (nécessite des crédits sur le
-  compte Anthropic) — `ANTHROPIC_API_KEY` / `ANTHROPIC_MODEL`.
+  compte API Anthropic) — `ANTHROPIC_API_KEY` / `ANTHROPIC_MODEL`.
 - `groq` : gratuit, sans carte bancaire, clé sur
   https://console.groq.com/keys — `GROQ_API_KEY` / `GROQ_MODEL`
   (défaut `llama-3.3-70b-versatile` ; si ce modèle n'est plus disponible
@@ -97,7 +97,8 @@ ATHLETE_USER=...
 ATHLETE_PASS=...
 ATHLETE_ID=i123456   # son identifiant Intervals.icu
 ```
-Il ne voit que ses propres données. Il a accès à tous les onglets et peut déplacer ses séances
+Il ne voit que ses propres données, dans une vue allégée : pas de graphiques dans le calendrier, pas de
+KPI, d'ACWR, de TRIMP ni d'Efficiency Factor dans le dashboard, pas de tests dans l'onglet Athlète. Il peut déplacer ses séances
 (glisser-déposer, ou date dans la fiche de la séance) et gérer sa bibliothèque de parcours. Il ne peut
 ni ajouter, modifier ou supprimer une séance, ni changer ses réglages. Ces droits sont contrôlés par
 le serveur (`src/access.js`) : toute action non prévue est refusée. Changer `ATHLETE_PASS` ferme ses sessions.
@@ -105,6 +106,31 @@ le serveur (`src/access.js`) : toute action non prévue est refusée. Changer `A
 Dès que des identifiants sont configurés, toute l'API exige une session. Seules les données du
 widget iOS acceptent aussi `WIDGET_TOKEN` ; sans ce token, `/api/widget-data` reste lisible par tous :
 définis-le.
+
+## Onglet Claude
+
+Masqué pour l'instant : `CLAUDE_TAB=1` l'affiche dans le menu (la page `/claude` reste accessible par son
+adresse).
+
+`/claude` répond aux questions sur l'entraînement, analyse le réalisé et prépare des séances avec l'API
+Claude (modèle `claude-haiku-5-5`, ou celui de `ANTHROPIC_MODEL`). Réservé au compte principal. Il lui faut une clé :
+```
+ANTHROPIC_API_KEY=...   # https://platform.claude.com/settings/keys
+```
+L'API se paie à part : un compte claude.ai, gratuit ou payant, ne la couvre pas.
+
+- **La méthode** est dans `skills/training-coach/SKILL.md` : philosophie d'entraînement (section 1, à
+  modifier librement), repères scientifiques, démarche d'analyse et de planification. Ce fichier est
+  envoyé comme consigne à chaque question ; redémarre le serveur après l'avoir modifié.
+- **Les données** : l'état actuel (réglages, courses, cycles, 5 dernières semaines et semaines planifiées)
+  part avec la première question ; Claude demande le reste au besoin (`src/coachTools.js`). Elles sont
+  envoyées à Anthropic, sans le nom de l'athlète.
+- **Le calendrier** n'est jamais modifié par Claude : il propose des séances, chacune a son bouton.
+- **Les tokens** sont limités : modèle le moins cher, effort bas, données en tableaux compacts, et seules
+  les questions et réponses sont renvoyées ensuite, pas les données lues. La consommation et le coût
+  estimé s'affichent sous chaque réponse. Une nouvelle conversation par sujet coûte moins cher.
+- La conversation reste dans l'onglet du navigateur et disparaît à sa fermeture ; le serveur ne garde rien.
+- En ligne sans `DASHBOARD_USER` / `DASHBOARD_PASS`, l'onglet est désactivé.
 
 ## Cache partagé (quota de l'API Intervals.icu)
 
@@ -227,7 +253,9 @@ src/
   heatmapData.js             traces GPS simplifiées et encodées pour la carte
   athletes.js                liste des athlètes (compte coach)
   planningData.js            charge chronique + calendrier planifié
-  aiPlanner.js               proposition de semaine via IA (Claude, aide planif)
+  coach.js, coachTools.js    onglet Claude : conversation et données mises à disposition
+  claude.js                  connexion à l'API Claude (onglet et planificateur)
+  aiPlanner.js               proposition de semaine via IA (Claude ou autre, aide planif)
   format.js                  formatage des durées (UMD)
   dateUtils.js                utilitaires de dates (semaines lundi→dimanche)
 views/                      templates EJS (dashboard, planning)
