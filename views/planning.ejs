@@ -109,28 +109,6 @@
     </div>
   </div>
 
-  <!-- Modal : proposer une semaine via IA -->
-  <div id="aiPlanModal" class="modal-overlay">
-    <div class="modal-dialog">
-      <p class="modal-title">Proposer une semaine via IA</p>
-      <div class="field"><label for="aiPlanType">Type de semaine</label>
-        <select id="aiPlanType" style="width:100%">
-          <option value="Récupération">Récupération</option>
-          <option value="Charge">Charge</option>
-          <option value="Choc">Choc</option>
-        </select>
-      </div>
-      <div class="field"><label for="aiPlanAcwr">ACWR cible</label><input type="number" id="aiPlanAcwr" step="0.05" min="0.3" max="2.5" style="width:100%" /></div>
-      <div class="field"><label for="aiPlanComment">Commentaire pour l'IA (optionnel)</label>
-        <textarea id="aiPlanComment" rows="3" style="width:100%;resize:vertical;" placeholder="Ex : semaine avant un trail technique, privilégier le dénivelé…"></textarea>
-      </div>
-      <div class="modal-actions">
-        <button class="btn-ghost" id="aiPlanCancel">Annuler</button>
-        <button id="aiPlanGenerate">Générer</button>
-      </div>
-    </div>
-  </div>
-
   <!-- Modal : confirmation avant envoi à Intervals.icu -->
   <div id="confirmSendModal" class="modal-overlay">
     <div class="modal-dialog">

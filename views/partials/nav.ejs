@@ -30,12 +30,6 @@
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="3 6 9 3 15 6 21 3 21 18 15 21 9 18 3 21"></polygon><line x1="9" y1="3" x2="9" y2="18"></line><line x1="15" y1="6" x2="15" y2="21"></line></svg>
         <span>Carte</span>
       </a>
-      <% if (showClaudeTab && (typeof readOnly === 'undefined' || !readOnly)) { %>
-        <a href="/claude<%= navQs %>" data-nav-link="/claude" class="tab <%= currentPath === '/claude' ? 'active' : '' %>">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a8 8 0 0 1-8 8H4l2.2-2.9A8 8 0 1 1 21 12z"></path></svg>
-          <span>Claude</span>
-        </a>
-      <% } %>
     </nav>
     <div class="topbar-right">
       <button type="button" class="icon-btn theme-toggle" id="themeToggle" title="Mode clair / sombre" aria-label="Basculer le mode clair / sombre">

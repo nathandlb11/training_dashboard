@@ -97,7 +97,6 @@
   let editingRealId = null;
   let pendingEdits = {}; // eventId (string) -> { date, name, type, description, moving_time, rpe, qualityKind, qualityParams }
   let pendingDeletes = new Set(); // Set<eventId (string)>
-  let weekPlanState = {}; // weekIso -> { planningType, nRun, nBike, nStrength }
   let editingType = null; // sport de la séance en cours d'édition (zones de la description)
   // Séance copiée (copier / coller dans le calendrier) : { name, type, description, moving_time, rpe }.
   // Reste disponible après un collage pour pouvoir la coller sur plusieurs jours.
@@ -162,12 +161,6 @@
     editComputedInfo: $('editComputedInfo'),
     editSave: $('editSave'),
     editCancel: $('editCancel'),
-    aiPlanModal: $('aiPlanModal'),
-    aiPlanType: $('aiPlanType'),
-    aiPlanAcwr: $('aiPlanAcwr'),
-    aiPlanComment: $('aiPlanComment'),
-    aiPlanCancel: $('aiPlanCancel'),
-    aiPlanGenerate: $('aiPlanGenerate'),
     confirmSendModal: $('confirmSendModal'),
     confirmSendSummary: $('confirmSendSummary'),
     confirmSendCancel: $('confirmSendCancel'),
@@ -349,9 +342,7 @@
   }
 
   /** Barre d'actions au-dessus d'une semaine du calendrier (charge/ACWR prévu), affichée pour la semaine
-   * en cours et les semaines futures. Génération automatique (IA/Auto) retirée de l'UI pour l'instant
-   * (tout reste manuel) — le code correspondant (getWeekState/applyAiPlanWeek/applyDeterministicPlanWeek)
-   * est conservé intact pour une réactivation ultérieure. */
+   * en cours et les semaines futures. */
   function weekActionsHtml(week) {
     const metrics = weekMetrics(week);
     const acwrText = metrics.acwr == null ? 'n/a' : metrics.acwr.toFixed(2);
@@ -1346,140 +1337,6 @@
     });
   }
 
-  function getWeekState(week) {
-    if (!weekPlanState[week]) weekPlanState[week] = { planningType: 'Charge', nRun: 3, nBike: 1, nStrength: 1 };
-    return weekPlanState[week];
-  }
-
-  /** ACWR cible par défaut proposé selon le type de semaine (éditable ensuite par l'utilisateur). */
-  function defaultTargetAcwrFor(planningType) {
-    if (planningType === 'Choc') return 1.5;
-    if (planningType === 'Récupération') return 0.7;
-    return 1.15; // Charge
-  }
-
-  let aiPlanTargetWeek = null;
-
-  /** Ouvre la modale de proposition IA : laisse choisir le type de semaine, l'ACWR cible et un commentaire libre. */
-  function openAiPlanModal(week) {
-    aiPlanTargetWeek = week;
-    const state = getWeekState(week);
-    el.aiPlanType.value = state.planningType;
-    el.aiPlanAcwr.value = defaultTargetAcwrFor(state.planningType);
-    el.aiPlanComment.value = '';
-    el.aiPlanModal.style.display = 'flex';
-  }
-
-  function closeAiPlanModal() {
-    aiPlanTargetWeek = null;
-    el.aiPlanModal.style.display = 'none';
-  }
-
-  /** Propose une semaine via l'IA (Claude) : charge chronique + type de semaine choisi + ACWR cible + commentaire libre. */
-  async function applyAiPlanWeek(week, { planningType, targetAcwr, comment }) {
-    const state = getWeekState(week);
-    state.planningType = planningType;
-    const btn = el.monthGrid && el.monthGrid.querySelector(`.cw-ai-prefill[data-week="${week}"]`);
-    if (btn) { btn.disabled = true; btn.textContent = '⏳ IA…'; }
-    const gen = athleteGen;
-
-    try {
-      const res = await fetch('/api/planning/ai-week', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          week,
-          planningType,
-          nRun: state.nRun,
-          nBike: state.nBike,
-          nStrength: state.nStrength,
-          chronicLoad: chronicBeforeWeek(week),
-          targetAcwr,
-          constraints: '',
-          comment,
-          recentWeeks: historicalWeeklyLoads().map((w) => ({ week: w.week, load: Math.round(w.load) })),
-        }),
-      });
-      const body = await res.json();
-      if (gen !== athleteGen) return; // athlète changé pendant la génération : ne rien appliquer
-      if (!res.ok) throw new Error(body.error || "Échec de la proposition IA.");
-
-      const weekEnd = addDaysIso(week, 6);
-      pendingSessions = pendingSessions.filter((p) => p.date < week || p.date > weekEnd);
-
-      for (const s of body.plan.sessions) {
-        pendingSessions.push({
-          id: `pending-${Date.now()}-${Math.random().toString(36).slice(2)}`,
-          date: addDaysIso(week, s.dayOfWeek - 1),
-          name: s.name,
-          type: s.sport,
-          description: s.description || '',
-          moving_time: s.durationMin * 60,
-          rpe: s.rpe,
-        });
-      }
-
-      refreshAll();
-      if (body.plan.rationale && el.sendResult) {
-        el.sendResult.innerHTML = `<div class="alert alert-info">🤖 ${escHtml(body.plan.rationale)}</div>`;
-      }
-    } catch (e) {
-      if (el.sendResult) el.sendResult.innerHTML = `<div class="alert alert-error">Erreur IA : ${escHtml(e.message)}</div>`;
-      if (btn) { btn.disabled = false; btn.textContent = 'IA'; }
-    }
-  }
-
-  /** Remplit une semaine SANS IA, selon des règles fixes appliquées à la vraie bibliothèque
-   * Intervals.icu (même contrat que applyAiPlanWeek, sans modale ni commentaire). */
-  async function applyDeterministicPlanWeek(week) {
-    const state = getWeekState(week);
-    const btn = el.monthGrid && el.monthGrid.querySelector(`.cw-det-prefill[data-week="${week}"]`);
-    if (btn) { btn.disabled = true; btn.textContent = '⏳ Auto…'; }
-    const gen = athleteGen;
-
-    try {
-      const res = await fetch('/api/planning/deterministic-week', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          planningType: state.planningType,
-          nRun: state.nRun,
-          nBike: state.nBike,
-          nStrength: state.nStrength,
-          chronicLoad: chronicBeforeWeek(week),
-          targetAcwr: defaultTargetAcwrFor(state.planningType),
-        }),
-      });
-      const body = await res.json();
-      if (gen !== athleteGen) return; // athlète changé pendant la requête : ne rien appliquer
-      if (!res.ok) throw new Error(body.error || 'Échec du remplissage automatique.');
-
-      const weekEnd = addDaysIso(week, 6);
-      pendingSessions = pendingSessions.filter((p) => p.date < week || p.date > weekEnd);
-
-      for (const s of body.plan.sessions) {
-        pendingSessions.push({
-          id: `pending-${Date.now()}-${Math.random().toString(36).slice(2)}`,
-          date: addDaysIso(week, s.dayOfWeek - 1),
-          name: s.name,
-          type: s.sport,
-          description: s.description || '',
-          moving_time: s.durationMin * 60,
-          rpe: s.rpe,
-        });
-      }
-
-      refreshAll();
-      if (body.plan.rationale && el.sendResult) {
-        el.sendResult.innerHTML = `<div class="alert alert-info">⚙️ ${escHtml(body.plan.rationale)}</div>`;
-      }
-    } catch (e) {
-      if (el.sendResult) el.sendResult.innerHTML = `<div class="alert alert-error">Erreur : ${escHtml(e.message)}</div>`;
-    } finally {
-      if (btn) { btn.disabled = false; btn.textContent = 'Auto'; }
-    }
-  }
-
   /** Précharge (best-effort) les mois couverts par l'horizon du graphique, pour que la charge déjà envoyée sur les semaines futures apparaisse dans le graphique et les barres d'action du calendrier. */
   function prefetchHorizonMonths(planWeeks) {
     const keys = new Set();
@@ -2027,24 +1884,8 @@
     window.location.href = `/api/planning/export-csv?${qs}`;
   });
 
-  // Calendrier : semaine (préremplir/IA/paramètres), séances (ajout/édition/suppression)
-  el.monthGrid.addEventListener('change', (e) => {
-    const week = e.target.dataset.week;
-    if (!week) return;
-    const state = getWeekState(week);
-    if (e.target.classList.contains('cw-plan-type')) state.planningType = e.target.value;
-    else if (e.target.classList.contains('cw-run')) state.nRun = Math.max(0, parseInt(e.target.value) || 0);
-    else if (e.target.classList.contains('cw-bike')) state.nBike = Math.max(0, parseInt(e.target.value) || 0);
-    else if (e.target.classList.contains('cw-strength')) state.nStrength = Math.max(0, parseInt(e.target.value) || 0);
-  });
-
+  // Calendrier : séances (ajout/édition/suppression)
   el.monthGrid.addEventListener('click', (e) => {
-    const detBtn = e.target.closest('.cw-det-prefill');
-    if (detBtn) { applyDeterministicPlanWeek(detBtn.dataset.week); return; }
-
-    const aiBtn = e.target.closest('.cw-ai-prefill');
-    if (aiBtn) { openAiPlanModal(aiBtn.dataset.week); return; }
-
     const copyBtn = e.target.closest('.chip-copy');
     if (copyBtn) {
       const chip = copyBtn.closest('.session-chip');
@@ -2101,19 +1942,6 @@
       applyChartVisibility();
     });
   }
-
-  el.aiPlanType.addEventListener('change', () => { el.aiPlanAcwr.value = defaultTargetAcwrFor(el.aiPlanType.value); });
-  el.aiPlanCancel.addEventListener('click', closeAiPlanModal);
-  el.aiPlanModal.addEventListener('click', (e) => { if (e.target === el.aiPlanModal) closeAiPlanModal(); });
-  el.aiPlanGenerate.addEventListener('click', () => {
-    if (!aiPlanTargetWeek) return;
-    const week = aiPlanTargetWeek;
-    const planningType = el.aiPlanType.value;
-    const targetAcwr = parseFloat(el.aiPlanAcwr.value) || defaultTargetAcwrFor(planningType);
-    const comment = el.aiPlanComment.value.trim();
-    closeAiPlanModal();
-    applyAiPlanWeek(week, { planningType, targetAcwr, comment });
-  });
 
   wireDragAndDrop(el.monthGrid, '.mcal-day:not(.outside)');
 

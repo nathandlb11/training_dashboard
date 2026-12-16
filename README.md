@@ -27,17 +27,14 @@ filtres interactifs.
   mode personnalisé, envoi direct vers le calendrier Intervals.icu,
   consultation des séances déjà planifiées, planificateur de semaine
   (répartition CAP/Vélo/Muscu à partir de la charge chronique et d'un
-  objectif d'ACWR) avec tableau éditable et graphique de répartition,
-  proposition de semaine via IA (Claude) tenant compte de la charge
-  chronique, du type de semaine et de contraintes en texte libre
-  (note de cycle).
+  objectif d'ACWR) avec tableau éditable et graphique de répartition.
 
 ## Installation
 
 ```bash
 npm install
 cp .env.example .env
-# éditer .env et renseigner INTERVALS_API_KEY (et éventuellement ANTHROPIC_API_KEY)
+# éditer .env et renseigner INTERVALS_API_KEY
 npm start
 ```
 
@@ -46,32 +43,6 @@ Le serveur écoute par défaut sur `http://localhost:3000`.
 `INTERVALS_API_KEY` se trouve sur Intervals.icu dans
 **Settings → Developer Settings → API Key**. La clé reste côté serveur
 (fichier `.env`), elle n'est jamais envoyée au navigateur.
-
-`ANTHROPIC_API_KEY` (optionnelle) active l'onglet Claude et le bouton
-« ✨ IA » du planificateur de semaine (aide planif) : sans clé, le
-bouton renvoie une erreur explicite et le reste de l'application
-fonctionne normalement. `ANTHROPIC_MODEL` (optionnelle) change le
-modèle (par défaut `claude-haiku-5-5`, le moins cher).
-
-Le fournisseur du bouton « ✨ IA » est configurable via `AI_PROVIDER` :
-- `anthropic` (défaut) : Claude, payant (nécessite des crédits sur le
-  compte API Anthropic) — `ANTHROPIC_API_KEY` / `ANTHROPIC_MODEL`.
-- `groq` : gratuit, sans carte bancaire, clé sur
-  https://console.groq.com/keys — `GROQ_API_KEY` / `GROQ_MODEL`
-  (défaut `llama-3.3-70b-versatile` ; si ce modèle n'est plus disponible
-  pour ta clé, le serveur retente automatiquement avec un modèle Llama
-  disponible — la liste peut aussi être consultée avec
-  `curl https://api.groq.com/openai/v1/models -H "Authorization: Bearer $GROQ_API_KEY"`).
-- `ollama` : 100% local et gratuit, nécessite [Ollama](https://ollama.com)
-  installé (`ollama serve` + `ollama pull llama3.1`) —
-  `OLLAMA_BASE_URL` (défaut `http://localhost:11434`) / `OLLAMA_MODEL`
-  (défaut `llama3.1`).
-
-Exemple pour tester gratuitement avec Groq, dans `.env` :
-```
-AI_PROVIDER=groq
-GROQ_API_KEY=gsk_...
-```
 
 ## Sécuriser l'accès
 
@@ -107,30 +78,41 @@ Dès que des identifiants sont configurés, toute l'API exige une session. Seule
 widget iOS acceptent aussi `WIDGET_TOKEN` ; sans ce token, `/api/widget-data` reste lisible par tous :
 définis-le.
 
-## Onglet Claude
+## Utiliser l'appli dans Claude
 
-Masqué pour l'instant : `CLAUDE_TAB=1` l'affiche dans le menu (la page `/claude` reste accessible par son
-adresse).
+La skill `skills/training-coach` permet à Claude de lire tes données dans l'appli, d'analyser et de préparer
+des séances. Elle marche dans claude.ai (compte gratuit compris) et dans Claude Code, sans clé API Claude.
 
-`/claude` répond aux questions sur l'entraînement, analyse le réalisé et prépare des séances avec l'API
-Claude (modèle `claude-haiku-5-5`, ou celui de `ANTHROPIC_MODEL`). Réservé au compte principal. Il lui faut une clé :
-```
-ANTHROPIC_API_KEY=...   # https://platform.claude.com/settings/keys
-```
-L'API se paie à part : un compte claude.ai, gratuit ou payant, ne la couvre pas.
+1. **Jeton** : crée-le avec `openssl rand -hex 32`, mets-le dans `COACH_API_TOKEN` (`.env` et Vercel), puis
+   redémarre ou redéploie. Sans lui, l'API est désactivée.
+2. **Configuration** : copie `skills/training-coach/config.example.json` en `config.json` et renseigne
+   l'adresse de l'appli (`url`), le jeton (`token`) et tes athlètes (`athletes` : nom, identifiant
+   Intervals.icu et notes libres ; `athlete` : celui par défaut). Ce fichier n'est pas versionné.
+3. **Installation** :
+   - claude.ai : `npm run skill` crée `training-coach.zip`, à importer dans les skills (« Upload a skill » ou
+     « Upload plugin » selon la version). Active l'exécution de code et « Allow network egress » dans
+     Settings → Capabilities.
+   - Claude Code : `cp -R skills/training-coach ~/.claude/skills/`
 
-- **La méthode** est dans `skills/training-coach/SKILL.md` : philosophie d'entraînement (section 1, à
-  modifier librement), repères scientifiques, démarche d'analyse et de planification. Ce fichier est
-  envoyé comme consigne à chaque question ; redémarre le serveur après l'avoir modifié.
-- **Les données** : l'état actuel (réglages, courses, cycles, 5 dernières semaines et semaines planifiées)
-  part avec la première question ; Claude demande le reste au besoin (`src/coachTools.js`). Elles sont
-  envoyées à Anthropic, sans le nom de l'athlète.
-- **Le calendrier** n'est jamais modifié par Claude : il propose des séances, chacune a son bouton.
-- **Les tokens** sont limités : modèle le moins cher, effort bas, données en tableaux compacts, et seules
-  les questions et réponses sont renvoyées ensuite, pas les données lues. La consommation et le coût
-  estimé s'affichent sous chaque réponse. Une nouvelle conversation par sujet coûte moins cher.
-- La conversation reste dans l'onglet du navigateur et disparaît à sa fermeture ; le serveur ne garde rien.
-- En ligne sans `DASHBOARD_USER` / `DASHBOARD_PASS`, l'onglet est désactivé.
+Demande ensuite par exemple : « Comment s'est passée ma semaine ? ».
+
+- **La méthode** est dans `SKILL.md` (section 1 à modifier librement). Réinstalle la skill après un changement.
+- **Le jeton** donne accès en lecture aux données de tous les athlètes du compte, et permet d'ajouter ou de
+  remplacer des séances à venir, jamais d'en supprimer. Le ZIP le contient : ne le partage pas. Pour le
+  révoquer, change `COACH_API_TOKEN`.
+- **Le calendrier** : Claude a pour consigne de n'ajouter des séances qu'après ton accord.
+
+| Méthode | Adresse (`/api/coach/…`) | Contenu |
+|---|---|---|
+| GET | `etat` | date, réglages, courses, cycles, semaines récentes et planifiées |
+| GET | `periode?debut=&fin=` | bilan par semaine |
+| GET | `seances?debut=&fin=`, `seances/:id` | séances prévues et réalisées, intervalles d'une séance |
+| GET | `bien-etre?debut=&fin=` | HRV, FC de repos, sommeil, ressentis |
+| GET | `records?sport=&periode=`, `bibliotheque` | records et seuils, séances types |
+| POST | `proposition` | contrôle et bilan de séances, sans écriture |
+| POST | `calendrier` | ajout de séances (`confirme: true`) |
+
+En-tête `Authorization: Bearer <jeton>` ; `athlete=i123456` pour un autre athlète ; réponses en texte.
 
 ## Cache partagé (quota de l'API Intervals.icu)
 
@@ -237,6 +219,7 @@ fonctionner indépendamment via leur propre token en query string.
 server.js                 point d'entrée Express
 routes/
   dashboard.js             page /dashboard + API JSON /api/dashboard-data
+  coachApi.js               API /api/coach pour Claude (jeton COACH_API_TOKEN)
   map.js                     page /map + API JSON (sorties GPS, traces, bibliothèque de parcours)
   planning.js               page /planning + API JSON (calendrier, envoi, chronique)
 src/
@@ -253,9 +236,7 @@ src/
   heatmapData.js             traces GPS simplifiées et encodées pour la carte
   athletes.js                liste des athlètes (compte coach)
   planningData.js            charge chronique + calendrier planifié
-  coach.js, coachTools.js    onglet Claude : conversation et données mises à disposition
-  claude.js                  connexion à l'API Claude (onglet et planificateur)
-  aiPlanner.js               proposition de semaine via IA (Claude ou autre, aide planif)
+  coachData.js               données et ajout de séances pour l'API de Claude
   format.js                  formatage des durées (UMD)
   dateUtils.js                utilitaires de dates (semaines lundi→dimanche)
 views/                      templates EJS (dashboard, planning)

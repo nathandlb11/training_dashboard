@@ -3,3 +3,8 @@ node_modules/
 .vercel
 .DS_Store
 /data/
+
+# Skill Claude : jeton de l'appli
+skills/training-coach/config.json
+training-coach.zip
+__pycache__/

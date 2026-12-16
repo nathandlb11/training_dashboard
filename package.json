@@ -6,10 +6,10 @@
   "type": "commonjs",
   "scripts": {
     "start": "node server.js",
-    "dev": "node --watch server.js"
+    "dev": "node --watch server.js",
+    "skill": "cd skills && rm -f ../training-coach.zip && zip -qr ../training-coach.zip training-coach -x '*/__pycache__/*' '*/.DS_Store' '*/config.example.json' && echo 'training-coach.zip prêt'"
   },
   "dependencies": {
-    "@anthropic-ai/sdk": "^1.21.0",
     "axios": "^1.7.7",
     "compression": "^1.8.2",
     "dotenv": "^16.4.5",

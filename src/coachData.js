@@ -1,20 +1,22 @@
 'use strict';
 
 /**
- * Données de l'appli mises à disposition de Claude (onglet Claude) : état actuel joint à la première
- * question, puis outils de lecture. Aucun outil n'écrit : `proposer_seances` prépare des séances que
- * l'utilisateur ajoute lui-même au calendrier depuis l'interface.
+ * Données de l'appli pour l'API utilisée par Claude (routes/coachApi.js, skills/training-coach) :
+ * état actuel, périodes, séances, récupération, records, bibliothèque, puis contrôle et ajout de
+ * séances au calendrier.
  */
+const crypto = require('crypto');
 const { buildDashboardData, classifyPlannedSessions } = require('./dashboardData');
 const { getPlannedCalendar, getWorkoutLibrary, getActivityIntervals } = require('./planningData');
 const { getAthleteSettings, getFieldData, PERIODS } = require('./athleteData');
-const { fetchCalendarEvents, fetchWellness, fetchAthleteProfile } = require('./intervalsApi');
+const { fetchCalendarEvents, fetchWellness, fetchAthleteProfile, createOrUpdateCalendarEvents, updateCalendarEvent } = require('./intervalsApi');
 const { parseDescriptionDurationMinutes } = require('./format');
 const { addDaysIso, compareIso, dateOnly, todayIso, weekStartMonday } = require('./dateUtils');
 
 const ZONES = ['EF', 'zone grise', 'sub-seuil', 'VO2'];
 const SNAPSHOT_HISTORY_DAYS = 90;
 const SNAPSHOT_WEEKS = 5;
+const SESSION_TYPES = ['Run', 'TrailRun', 'Ride', 'WeightTraining'];
 const MAX_LIST_DAYS = 60;
 const MAX_DETAILED_LIST_DAYS = 14; // au-delà, sans les étapes des séances
 const MAX_INTERVALS = 50;
@@ -164,7 +166,7 @@ function settingsSummary(s) {
   return compact({ poids_kg: s.weight, fc_repos: s.restingHr, course: sport(s.run), velo: sport(s.ride) });
 }
 
-/** État actuel joint à la première question d'une conversation (sans nom ni identité). */
+/** État actuel, sans nom ni identité. */
 async function buildSnapshot(apiKey, athleteId) {
   const today = todayIso();
   const [data, settings, markers] = await Promise.all([
@@ -174,7 +176,7 @@ async function buildSnapshot(apiKey, athleteId) {
   ]);
   // Courses sur un an, mais seulement les cycles des prochains mois.
   if (markers) markers.cycles_et_notes = markers.cycles_et_notes.filter((c) => compareIso(c.debut, addDaysIso(today, 90)) <= 0);
-  const base = compact({ reglages: settings, ...(markers || {}) });
+  const base = compact({ aujourdhui: today, reglages: settings, ...(markers || {}) });
   if (data.empty) return { ...base, remarque: `Aucune activité sur les ${SNAPSHOT_HISTORY_DAYS} derniers jours.` };
   const from = addDaysIso(weekStartMonday(today), -7 * SNAPSHOT_WEEKS);
   const d = data.dailyAcwrChart.today;
@@ -194,67 +196,7 @@ async function buildSnapshot(apiKey, athleteId) {
   };
 }
 
-// ── Outils ───────────────────────────────────────────────────────────────────
-
-const tool = (name, description, properties) => ({
-  name,
-  description,
-  strict: true,
-  input_schema: { type: 'object', properties, required: Object.keys(properties), additionalProperties: false },
-});
-const date = (description) => ({ type: 'string', description: `${description} (AAAA-MM-JJ)` });
-
-const TOOLS = [
-  tool('analyser_periode', `Synthèse hebdomadaire d'une période passée (${MAX_ANALYSIS_DAYS} jours max) : charge, ACWR, volumes, TRIMP, zones, qualité. Seulement au-delà des ${SNAPSHOT_WEEKS} semaines déjà fournies.`, {
-    debut: date('Premier jour'),
-    fin: date('Dernier jour'),
-  }),
-  tool('lister_seances', `Séances prévues et réalisées (${MAX_LIST_DAYS} jours max, passé ou futur), avec leurs identifiants. Étapes des séances à venir fournies jusqu'à ${MAX_DETAILED_LIST_DAYS} jours. Demande la période la plus courte utile.`, {
-    debut: date('Premier jour'),
-    fin: date('Dernier jour'),
-  }),
-  tool('detail_seance', "Intervalles d'une séance réalisée, pour juger son exécution.", {
-    activity_id: { type: 'string', description: 'activity_id renvoyé par lister_seances' },
-  }),
-  tool('bien_etre', `Relevés quotidiens (${MAX_LIST_DAYS} jours max) : HRV, FC de repos, sommeil, ressentis, poids.`, {
-    debut: date('Premier jour'),
-    fin: date('Dernier jour'),
-  }),
-  tool('records', 'Meilleures performances et seuils estimés.', {
-    sport: { type: 'string', enum: ['Run', 'Ride'] },
-    periode: { type: 'string', enum: PERIODS },
-  }),
-  tool('bibliotheque', 'Séances types enregistrées, avec leur description. À consulter avant de proposer des séances.', {}),
-  tool('proposer_seances', "Affiche des séances que l'utilisateur ajoutera lui-même au calendrier, et renvoie le bilan des semaines concernées. N'écrit rien.", {
-    seances: {
-      type: 'array',
-      items: {
-        type: 'object',
-        properties: {
-          date: date('Jour de la séance, aujourd’hui ou plus tard'),
-          type: { type: 'string', enum: ['Run', 'TrailRun', 'Ride', 'WeightTraining'] },
-          nom: { type: 'string', description: 'Nom de la séance de la bibliothèque si elle en vient' },
-          duree_min: { type: 'integer', description: 'Durée totale en minutes' },
-          rpe: { type: 'integer', description: 'Effort attendu, de 1 à 10' },
-          description: { type: 'string', description: 'Étapes au format Intervals.icu' },
-          remplace_id: { type: ['integer', 'null'], description: 'event_id de la séance planifiée à remplacer, sinon null' },
-        },
-        required: ['date', 'type', 'nom', 'duree_min', 'rpe', 'description', 'remplace_id'],
-        additionalProperties: false,
-      },
-    },
-  }),
-];
-
-const TOOL_LABELS = {
-  analyser_periode: 'Analyse de la période',
-  lister_seances: 'Lecture du calendrier',
-  detail_seance: 'Détail de la séance',
-  bien_etre: 'Récupération (HRV, sommeil)',
-  records: 'Records et seuils',
-  bibliotheque: 'Bibliothèque de séances',
-  proposer_seances: 'Préparation des séances',
-};
+// ── Séances ──────────────────────────────────────────────────────────────────
 
 const STATUS = { done: 'réalisée', missed: 'manquée', today: 'prévue aujourd’hui', upcoming: 'à venir', extra: 'hors plan' };
 
@@ -290,9 +232,14 @@ async function proposeSessions(apiKey, athleteId, { seances }) {
   if (seances.length > 40) throw new Error('40 séances au maximum par proposition.');
   const today = todayIso();
   for (const s of seances) {
+    if (!s || typeof s !== 'object') throw new Error('Séance illisible.');
     isoDate(s.date, `Date de « ${s.nom} »`);
     if (compareIso(s.date, today) < 0) throw new Error(`« ${s.nom} » est dans le passé (${s.date}).`);
-    if (!String(s.nom || '').trim()) throw new Error('Nom de séance manquant.');
+    if (typeof s.nom !== 'string' || !s.nom.trim()) throw new Error('Nom de séance manquant.');
+    if (!SESSION_TYPES.includes(s.type)) throw new Error(`Type de « ${s.nom} » invalide : ${SESSION_TYPES.join(', ')}.`);
+    if (![s.rpe, s.duree_min].every(Number.isInteger)) throw new Error(`RPE et durée de « ${s.nom} » : nombres entiers attendus.`);
+    if (typeof s.description !== 'string' || s.description.length > 5000) throw new Error(`Description de « ${s.nom} » manquante ou trop longue.`);
+    if (s.remplace_id != null && !/^\d{1,15}$/.test(String(s.remplace_id))) throw new Error(`remplace_id de « ${s.nom} » invalide.`);
     if (!(s.rpe >= 1 && s.rpe <= 10)) throw new Error(`RPE de « ${s.nom} » hors de 1-10.`);
     if (!(s.duree_min >= 5 && s.duree_min <= 1440)) throw new Error(`Durée de « ${s.nom} » invalide.`);
   }
@@ -309,8 +256,9 @@ async function proposeSessions(apiKey, athleteId, { seances }) {
     fetchAthleteProfile(apiKey, athleteId).catch(() => null),
   ]);
   const replaceable = new Map(calendar.filter((e) => ['today', 'upcoming'].includes(e.status)).map((e) => [String(e.id), e]));
+  if (seances.filter((s) => s.remplace_id != null).length > replacedIds.size) throw new Error('Une même séance ne peut être remplacée qu’une fois.');
   for (const id of replacedIds) {
-    if (!replaceable.has(id)) throw new Error(`Aucune séance à venir ne porte l'identifiant ${id} : vérifie avec lister_seances.`);
+    if (!replaceable.has(id)) throw new Error(`Aucune séance à venir ne porte l'identifiant ${id} : vérifie avec la commande seances.`);
   }
 
   const zones = classifyPlannedSessions(profile, seances.map((s, i) => ({ key: String(i), type: s.type, description: s.description })));
@@ -362,13 +310,52 @@ async function proposeSessions(apiKey, athleteId, { seances }) {
   return { seances: sessions, bilan };
 }
 
+/** Heure de départ : minuit, ou l'heure qui vient pour une séance du jour (même règle que le calendrier). */
+function startTime(date) {
+  const now = new Date(Date.now() + 60000).toLocaleString('sv-SE', { timeZone: 'Europe/Paris' });
+  return date === now.slice(0, 10) ? `${date}T${now.slice(11, 16)}:00` : `${date}T00:00:00`;
+}
+
+/** Ajoute au calendrier des séances déjà contrôlées par proposeSessions. Rien n'est jamais supprimé. */
+async function addSessions(apiKey, athleteId, input) {
+  const { seances, bilan } = await proposeSessions(apiKey, athleteId, input);
+  const toEvent = (s) => ({
+    start_date_local: startTime(s.date),
+    type: s.type,
+    name: s.nom,
+    description: s.description,
+    moving_time: s.duree_min * 60,
+    icu_rpe: s.rpe,
+  });
+  // Identifiant stable : la même demande envoyée deux fois met à jour la séance au lieu de la doubler.
+  const externalId = (s) => `claude-${crypto.createHash('sha256').update(`${athleteId}|${s.date}|${s.type}|${s.nom}`).digest('hex').slice(0, 20)}`;
+  const label = (s) => `${s.date} ${s.nom}`;
+  const created = seances.filter((s) => !s.remplace);
+  const ajoutees = [];
+  const remplacees = [];
+  try {
+    if (created.length) {
+      await createOrUpdateCalendarEvents(apiKey, created.map((s) => ({ ...toEvent(s), category: 'WORKOUT', external_id: externalId(s) })), athleteId);
+      ajoutees.push(...created.map(label));
+    }
+    for (const s of seances.filter((x) => x.remplace)) {
+      await updateCalendarEvent(apiKey, athleteId, s.remplace.event_id, toEvent(s));
+      remplacees.push(`${label(s)} (à la place de ${s.remplace.date} ${s.remplace.nom})`);
+    }
+  } catch (e) {
+    const done = [...ajoutees, ...remplacees];
+    throw new Error(`Envoi interrompu : ${e.message}. Déjà enregistré : ${done.length ? done.join(' ; ') : 'rien'}.`);
+  }
+  return { ajoutees: ajoutees.join(' ; ') || null, remplacees: remplacees.join(' ; ') || null, bilan };
+}
+
 const HANDLERS = {
-  async analyser_periode(apiKey, athleteId, input) {
+  async periode(apiKey, athleteId, input) {
     period(input, MAX_ANALYSIS_DAYS);
     const today = todayIso();
     const start = weekStartMonday(input.debut);
     const end = compareIso(input.fin, today) > 0 ? today : input.fin;
-    if (compareIso(end, start) < 0) throw new Error('Cette période est à venir : utilise lister_seances.');
+    if (compareIso(end, start) < 0) throw new Error('Cette période est à venir : utilise la commande seances.');
     const data = await buildDashboardData({ apiKey, athleteId, historyStart: addDaysIso(start, -ACWR_WARMUP_DAYS), historyEnd: end, periodStart: start });
     if (data.empty) return { remarque: data.message };
     const { totalLoad, totalTime, totalDplus, sessions } = data.kpis;
@@ -377,7 +364,7 @@ const HANDLERS = {
       semaines: weeklyRows(data).filter((r) => r.semaine >= start && r.semaine <= end),
     };
   },
-  async lister_seances(apiKey, athleteId, input) {
+  async seances(apiKey, athleteId, input) {
     period(input, MAX_LIST_DAYS);
     const [calendar, markers] = await Promise.all([
       getPlannedCalendar(apiKey, athleteId, input.debut, input.fin),
@@ -386,7 +373,7 @@ const HANDLERS = {
     const detailed = compareIso(addDaysIso(input.debut, MAX_DETAILED_LIST_DAYS), input.fin) >= 0;
     return { seances: calendar.map((s) => ({ ...sessionRow(s), ...(detailed ? {} : { description: undefined }) })).map(compact), ...markers };
   },
-  async detail_seance(apiKey, athleteId, { activity_id: id }) {
+  async seance(apiKey, athleteId, { activity_id: id }) {
     if (!/^[A-Za-z0-9_-]{1,40}$/.test(String(id))) throw new Error('Identifiant de séance invalide.');
     const { intervals, zones } = await getActivityIntervals(apiKey, id, { athleteId });
     return {
@@ -406,7 +393,7 @@ const HANDLERS = {
       })),
     };
   },
-  async bien_etre(apiKey, athleteId, input) {
+  async bienEtre(apiKey, athleteId, input) {
     period(input, MAX_LIST_DAYS);
     const rows = (await fetchWellness(apiKey, input.debut, input.fin, athleteId)) || [];
     const days = rows.map((w) => compact({
@@ -458,12 +445,6 @@ const HANDLERS = {
       })),
     };
   },
-  proposer_seances: proposeSessions,
 };
 
-async function runTool(name, apiKey, athleteId, input) {
-  if (!Object.hasOwn(HANDLERS, name)) throw new Error(`Outil inconnu : ${name}`);
-  return HANDLERS[name](apiKey, athleteId, input || {});
-}
-
-module.exports = { TOOLS, TOOL_LABELS, buildSnapshot, runTool, toText };
+module.exports = { PERIODS, buildSnapshot, proposeSessions, addSessions, toText, ...HANDLERS };

@@ -12,7 +12,7 @@ const dashboardRoutes = require('./routes/dashboard');
 const planningRoutes = require('./routes/planning');
 const athleteRoutes = require('./routes/athlete');
 const mapRoutes = require('./routes/map');
-const claudeRoutes = require('./routes/claude');
+const coachApiRoutes = require('./routes/coachApi');
 const { accounts, sessionFor, accountOf, athleteGuard } = require('./src/access');
 
 const app = express();
@@ -66,7 +66,6 @@ const authConfigured = () => accounts().length > 0;
 app.use((req, res, next) => {
   res.locals.currentPath = req.path;
   res.locals.assetV = ASSET_VERSION;
-  res.locals.showClaudeTab = process.env.CLAUDE_TAB === '1'; // onglet masqué par défaut
   res.locals.dashboardAuthEnabled = authConfigured();
   next();
 });
@@ -172,7 +171,9 @@ app.get('/dashboard', requireDashboardAuth);
 app.get('/planning', requireDashboardAuth);
 app.get('/athlete', requireDashboardAuth);
 app.get('/map', requireDashboardAuth);
-app.get('/claude', requireDashboardAuth);
+
+// API pour Claude : contrôlée par son propre jeton, jamais par la session.
+app.use('/api/coach', coachApiRoutes);
 
 // API : session obligatoire dès qu'un identifiant est configuré. Seules les données lues par le
 // widget iOS acceptent aussi WIDGET_TOKEN (contrôlé dans routes/dashboard.js).
@@ -186,7 +187,6 @@ app.use(dashboardRoutes);
 app.use(planningRoutes);
 app.use(athleteRoutes);
 app.use(mapRoutes);
-app.use(claudeRoutes);
 
 app.use((req, res) => {
   res.status(404).send('Page introuvable.');

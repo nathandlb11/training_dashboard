@@ -8,8 +8,6 @@ const {
 } = require('../src/intervalsApi');
 const { getAthleteOptions } = require('../src/athletes');
 const { getChronicLoad, getPlannedCalendar, getPlannedCalendarWithRaces, getWorkoutLibrary, getActivityIntervals } = require('../src/planningData');
-const { generateAiWeekPlan } = require('../src/aiPlanner');
-const { generateDeterministicWeekPlan } = require('../src/deterministicPlanner');
 const { addDaysIso, todayIso } = require('../src/dateUtils');
 const { rowsToCsv } = require('../src/csvExport');
 const { resolveAthleteId } = require('../src/athleteSelection');
@@ -251,56 +249,6 @@ router.post('/api/planning/send', express.json(), async (req, res) => {
 
     const result = await createOrUpdateCalendarEvents(apiKey, [payload], athleteId);
     res.json({ result });
-  } catch (e) {
-    res.status(500).json({ error: e.message });
-  }
-});
-
-router.post('/api/planning/ai-week', express.json(), async (req, res) => {
-  const apiKey = getApiKey();
-  if (!apiKey) return res.status(400).json({ error: 'Clé API Intervals.icu manquante.' });
-
-  try {
-    const { week, planningType, nRun, nBike, nStrength, chronicLoad, targetAcwr, constraints, comment, recentWeeks } = req.body;
-    if (!week) return res.status(400).json({ error: 'Semaine manquante.' });
-
-    // Toujours le compte principal (voir getWorkoutLibrary) : la bibliothèque ne dépend pas de
-    // l'athlète sélectionné, et sert de source unique de vérité pour contraindre l'IA (pas de
-    // bibliothèque locale : uniquement les vraies séances Intervals.icu du compte).
-    const { workouts } = await getWorkoutLibrary(apiKey);
-
-    const plan = await generateAiWeekPlan({
-      weekStart: week,
-      planningType,
-      nRun,
-      nBike,
-      nStrength,
-      chronicLoad,
-      targetAcwr,
-      constraints,
-      comment,
-      recentWeeks,
-      workoutLibrary: workouts,
-    });
-    res.json({ plan });
-  } catch (e) {
-    res.status(500).json({ error: e.message });
-  }
-});
-
-router.post('/api/planning/deterministic-week', express.json(), async (req, res) => {
-  const apiKey = getApiKey();
-  if (!apiKey) return res.status(400).json({ error: 'Clé API Intervals.icu manquante.' });
-
-  try {
-    const { planningType, nRun, nBike, nStrength, chronicLoad, targetAcwr } = req.body;
-
-    // Même bibliothèque (compte principal) et mêmes règles que l'IA, mais calcul 100% déterministe
-    // (aucun appel IA) — voir generateDeterministicWeekPlan.
-    const { workouts } = await getWorkoutLibrary(apiKey);
-
-    const plan = generateDeterministicWeekPlan({ planningType, nRun, nBike, nStrength, chronicLoad, targetAcwr, workoutLibrary: workouts });
-    res.json({ plan });
   } catch (e) {
     res.status(500).json({ error: e.message });
   }
