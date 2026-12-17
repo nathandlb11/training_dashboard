@@ -112,6 +112,9 @@ def main():
     add = commands.add_parser("ajouter", help="écrit les séances dans le calendrier")
     add.add_argument("fichier", help="JSON, ou - pour l'entrée standard")
     add.add_argument("--confirme", action="store_true", help="l'utilisateur a validé ces séances")
+    remove = commands.add_parser("supprimer", help="supprime des séances à venir ; aperçu seul sans --confirme")
+    remove.add_argument("event_id", nargs="+")
+    remove.add_argument("--confirme", action="store_true", help="l'utilisateur a validé ces suppressions")
     args = parser.parse_args()
 
     if args.command == "athletes":
@@ -128,6 +131,8 @@ def main():
         if not args.confirme:
             stop("ajoute --confirme, seulement après l'accord de l'utilisateur sur ces séances.")
         call("calendrier", args.athlete, body={"seances": read_sessions(args.fichier), "confirme": True})
+    elif args.command == "supprimer":
+        call("suppression", args.athlete, body={"ids": args.event_id, "confirme": args.confirme})
     else:
         call(args.command, args.athlete)
 

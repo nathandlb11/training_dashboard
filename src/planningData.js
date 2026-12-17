@@ -1,6 +1,6 @@
 'use strict';
 
-const { fetchIntervalsEvents, fetchCalendarEvents, fetchWorkoutLibrary, fetchWorkoutFolders, fetchActivity, fetchActivityIntervals, fetchAthleteProfile } = require('./intervalsApi');
+const { fetchIntervalsEvents, fetchCalendarEvents, fetchWorkoutLibrary, fetchWorkoutFolders, fetchActivity, fetchActivityIntervals, fetchActivityMessages, fetchAthleteProfile } = require('./intervalsApi');
 const { prepareActivities, calculatePlanningTargets, effectiveRpeForPlanned } = require('./calculations');
 const { dateOnly, addDaysIso, weekStartMonday, todayIso, compareIso } = require('./dateUtils');
 const { fmtTime } = require('./format');
@@ -45,6 +45,24 @@ async function getChronicLoad(apiKey, athleteId, historyStart, historyEnd) {
   }
 
   return { ...targets, currentWeekPlannedTotal };
+}
+
+/** Athlète dont lire les notes sur l'activité ; null si elle n'a aucun message (`icu_chat_id` absent). */
+const noteAuthorId = (activity) => (activity.icu_chat_id != null ? activity.icu_athlete_id || null : null);
+
+/**
+ * Notes laissées par l'athlète sur une activité (messages Intervals.icu, sans ceux du coach ou
+ * d'autres personnes), de la plus ancienne à la plus récente : [{ date, text }].
+ */
+async function getActivityNotes(apiKey, activityId, authorId) {
+  const [messages, author] = await Promise.all([
+    fetchActivityMessages(apiKey, activityId),
+    authorId || fetchActivity(apiKey, activityId).then((a) => a.icu_athlete_id),
+  ]);
+  return messages
+    .filter((m) => m && !m.deleted && m.athlete_id === author && String(m.content || '').trim())
+    .sort((a, b) => String(a.created).localeCompare(String(b.created)))
+    .map((m) => ({ date: m.created || null, text: String(m.content).trim() }));
 }
 
 /**
@@ -120,6 +138,7 @@ async function getPlannedCalendar(apiKey, athleteId, start, end) {
       realAvgWatts: real && Number.isFinite(real.icu_average_watts) ? Math.round(real.icu_average_watts) : null,
       realNormPower: real && Number.isFinite(real.icu_weighted_avg_watts) ? Math.round(real.icu_weighted_avg_watts) : null,
       realNote: real ? real.description || '' : '',
+      noteAuthorId: real ? noteAuthorId(real) : null,
       zones: e.id != null ? zonesById[String(e.id)] || null : null,
     };
   });
@@ -152,6 +171,7 @@ async function getPlannedCalendar(apiKey, athleteId, start, end) {
       realAvgWatts: Number.isFinite(a.icu_average_watts) ? Math.round(a.icu_average_watts) : null,
       realNormPower: Number.isFinite(a.icu_weighted_avg_watts) ? Math.round(a.icu_weighted_avg_watts) : null,
       realNote: a.description || '',
+      noteAuthorId: noteAuthorId(a),
     }));
 
   return [...planned, ...extra].sort((a, b) => (a.date || '').localeCompare(b.date || ''));
@@ -327,5 +347,6 @@ module.exports = {
   getPlannedCalendarWithRaces,
   getWorkoutLibrary,
   getActivityIntervals,
+  getActivityNotes,
   estimateAvgWatts,
 };

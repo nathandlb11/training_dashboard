@@ -69,6 +69,9 @@ router.post('/calendrier', json, reply((req) => {
   return data.addSessions(req.intervalsKey, req.athlete, req.body);
 }));
 
+// Suppression de séances à venir ; sans `confirme: true`, simple aperçu.
+router.post('/suppression', json, reply((req) => data.deleteSessions(req.intervalsKey, req.athlete, req.body || {})));
+
 router.use((req, res) => fail(res, 404, 'commande inconnue.'));
 // eslint-disable-next-line no-unused-vars
 router.use((err, req, res, next) => fail(res, err.status || 500, 'requête illisible.'));

@@ -97,20 +97,21 @@ des séances. Elle marche dans claude.ai (compte gratuit compris) et dans Claude
 Demande ensuite par exemple : « Comment s'est passée ma semaine ? ».
 
 - **La méthode** est dans `SKILL.md` (section 1 à modifier librement). Réinstalle la skill après un changement.
-- **Le jeton** donne accès en lecture aux données de tous les athlètes du compte, et permet d'ajouter ou de
-  remplacer des séances à venir, jamais d'en supprimer. Le ZIP le contient : ne le partage pas. Pour le
+- **Le jeton** donne accès en lecture aux données de tous les athlètes du compte, et permet d'ajouter, de
+  remplacer ou de supprimer des séances à venir (pas les séances réalisées, ni les courses). Le ZIP le contient : ne le partage pas. Pour le
   révoquer, change `COACH_API_TOKEN`.
-- **Le calendrier** : Claude a pour consigne de n'ajouter des séances qu'après ton accord.
+- **Le calendrier** : Claude a pour consigne de n'ajouter ou de ne supprimer des séances qu'après ton accord.
 
 | Méthode | Adresse (`/api/coach/…`) | Contenu |
 |---|---|---|
 | GET | `etat` | date, réglages, courses, cycles, semaines récentes et planifiées |
 | GET | `periode?debut=&fin=` | bilan par semaine |
-| GET | `seances?debut=&fin=`, `seances/:id` | séances prévues et réalisées, intervalles d'une séance |
+| GET | `seances?debut=&fin=`, `seances/:id` | séances prévues et réalisées avec la note de l'athlète, intervalles d'une séance |
 | GET | `bien-etre?debut=&fin=` | HRV, FC de repos, sommeil, ressentis |
 | GET | `records?sport=&periode=`, `bibliotheque` | records et seuils, séances types |
 | POST | `proposition` | contrôle et bilan de séances, sans écriture |
 | POST | `calendrier` | ajout de séances (`confirme: true`) |
+| POST | `suppression` | suppression de séances à venir (`confirme: true`, sinon aperçu) |
 
 En-tête `Authorization: Bearer <jeton>` ; `athlete=i123456` pour un autre athlète ; réponses en texte.
 

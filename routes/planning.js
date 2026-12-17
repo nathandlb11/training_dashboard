@@ -7,7 +7,7 @@ const {
   deleteCalendarEvent,
 } = require('../src/intervalsApi');
 const { getAthleteOptions } = require('../src/athletes');
-const { getChronicLoad, getPlannedCalendar, getPlannedCalendarWithRaces, getWorkoutLibrary, getActivityIntervals } = require('../src/planningData');
+const { getChronicLoad, getPlannedCalendar, getPlannedCalendarWithRaces, getWorkoutLibrary, getActivityIntervals, getActivityNotes } = require('../src/planningData');
 const { addDaysIso, todayIso } = require('../src/dateUtils');
 const { rowsToCsv } = require('../src/csvExport');
 const { resolveAthleteId } = require('../src/athleteSelection');
@@ -94,6 +94,18 @@ router.get('/api/planning/activity/:id/intervals', async (req, res) => {
     const { athleteId = '0', sportKey } = req.query;
     const { intervals, zones } = await getActivityIntervals(apiKey, req.params.id, { athleteId, sportKey });
     res.json({ intervals, zones });
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+// Notes de l'athlète sur une séance réalisée.
+router.get('/api/planning/activity/:id/notes', async (req, res) => {
+  const apiKey = getApiKey();
+  if (!apiKey) return res.status(400).json({ error: 'Clé API Intervals.icu manquante.' });
+
+  try {
+    res.json({ notes: await getActivityNotes(apiKey, req.params.id) });
   } catch (e) {
     res.status(500).json({ error: e.message });
   }

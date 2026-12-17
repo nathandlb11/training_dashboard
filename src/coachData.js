@@ -7,9 +7,9 @@
  */
 const crypto = require('crypto');
 const { buildDashboardData, classifyPlannedSessions } = require('./dashboardData');
-const { getPlannedCalendar, getWorkoutLibrary, getActivityIntervals } = require('./planningData');
+const { getPlannedCalendar, getWorkoutLibrary, getActivityIntervals, getActivityNotes } = require('./planningData');
 const { getAthleteSettings, getFieldData, PERIODS } = require('./athleteData');
-const { fetchCalendarEvents, fetchWellness, fetchAthleteProfile, createOrUpdateCalendarEvents, updateCalendarEvent } = require('./intervalsApi');
+const { fetchCalendarEvents, fetchWellness, fetchAthleteProfile, createOrUpdateCalendarEvents, updateCalendarEvent, deleteCalendarEvent } = require('./intervalsApi');
 const { parseDescriptionDurationMinutes } = require('./format');
 const { addDaysIso, compareIso, dateOnly, todayIso, weekStartMonday } = require('./dateUtils');
 
@@ -20,7 +20,10 @@ const SESSION_TYPES = ['Run', 'TrailRun', 'Ride', 'WeightTraining'];
 const MAX_LIST_DAYS = 60;
 const MAX_DETAILED_LIST_DAYS = 14; // au-delà, sans les étapes des séances
 const MAX_INTERVALS = 50;
+const MAX_DELETIONS = 20;
 const NOTE_CHARS = 200;
+const ATHLETE_NOTE_CHARS = 600; // dans la liste ; texte entier dans le détail d'une séance
+const NOTE_READS = 4; // lectures de notes simultanées
 const MAX_ANALYSIS_DAYS = 400;
 const ACWR_WARMUP_DAYS = 35; // 4 semaines de charge chronique avant la première semaine demandée
 
@@ -220,10 +223,26 @@ function sessionRow(s) {
     dplus: done && s.realElevationM > 0 ? round(s.realElevationM) : null,
     allure: done && /run/i.test(type) ? pace(s.realAvgSpeedMs) : null,
     watts_norm: s.realNormPower,
+    note_athlete: s.athleteNote,
     commentaire: s.realNote ? String(s.realNote).slice(0, 250) : null,
     prevu_min_par_zone: s.zones ? s.zones.minutes.map((m) => round(m)) : null,
     description: !done && s.description ? String(s.description).slice(0, 400) : null,
   });
+}
+
+const joinNotes = (notes) => notes.map((n) => n.text).join('\n') || null;
+
+/** Ajoute `athleteNote` aux séances réalisées sur lesquelles l'athlète a laissé une note. */
+async function withAthleteNotes(apiKey, sessions) {
+  const queue = sessions.filter((s) => s.activityId != null && s.noteAuthorId != null);
+  const texts = new Map();
+  await Promise.all(Array.from({ length: NOTE_READS }, async () => {
+    for (let s = queue.shift(); s; s = queue.shift()) {
+      const text = await getActivityNotes(apiKey, s.activityId, s.noteAuthorId).then(joinNotes, () => '(note présente mais illisible)');
+      texts.set(s, text && text.length > ATHLETE_NOTE_CHARS ? `${text.slice(0, ATHLETE_NOTE_CHARS)}…` : text);
+    }
+  }));
+  return sessions.map((s) => ({ ...s, athleteNote: texts.get(s) || null }));
 }
 
 /** Contrôle et complète les séances proposées, puis calcule le bilan des semaines concernées. */
@@ -316,7 +335,7 @@ function startTime(date) {
   return date === now.slice(0, 10) ? `${date}T${now.slice(11, 16)}:00` : `${date}T00:00:00`;
 }
 
-/** Ajoute au calendrier des séances déjà contrôlées par proposeSessions. Rien n'est jamais supprimé. */
+/** Ajoute au calendrier des séances déjà contrôlées par proposeSessions. */
 async function addSessions(apiKey, athleteId, input) {
   const { seances, bilan } = await proposeSessions(apiKey, athleteId, input);
   const toEvent = (s) => ({
@@ -349,6 +368,39 @@ async function addSessions(apiKey, athleteId, input) {
   return { ajoutees: ajoutees.join(' ; ') || null, remplacees: remplacees.join(' ; ') || null, bilan };
 }
 
+/**
+ * Supprime des séances planifiées, du jour ou à venir (ni réalisées, ni courses, ni notes de cycle).
+ * Sans `confirme`, renvoie seulement la liste de ce qui serait supprimé.
+ */
+async function deleteSessions(apiKey, athleteId, { ids, confirme }) {
+  if (!Array.isArray(ids) || !ids.length) throw new Error('Aucune séance à supprimer.');
+  const wanted = [...new Set(ids.map(String))];
+  if (wanted.length > MAX_DELETIONS) throw new Error(`${MAX_DELETIONS} suppressions au maximum à la fois.`);
+  const today = todayIso();
+  const calendar = await getPlannedCalendar(apiKey, athleteId, today, addDaysIso(today, 400));
+  const deletable = new Map(calendar.filter((e) => ['today', 'upcoming'].includes(e.status)).map((e) => [String(e.id), e]));
+  const unknown = wanted.filter((id) => !deletable.has(id));
+  if (unknown.length) throw new Error(`Aucune séance à venir ne porte l'identifiant ${unknown.join(', ')} : rien n'a été supprimé. Vérifie avec la commande seances.`);
+  const targets = wanted.map((id) => deletable.get(id)).sort((a, b) => compareIso(a.date, b.date));
+  const label = (e) => `${e.date} ${e.name}`;
+  if (confirme !== true) {
+    return {
+      a_supprimer: targets.map((e) => compact({ event_id: e.id, date: e.date, nom: e.name, type: e.type, duree_min: round(e.movingTime / 60), charge: e.plannedLoad })),
+      statut: "Rien n'est supprimé : accord de l'utilisateur nécessaire.",
+    };
+  }
+  const deleted = [];
+  for (const e of targets) {
+    try {
+      await deleteCalendarEvent(apiKey, athleteId, e.id);
+    } catch (err) {
+      throw new Error(`Suppression interrompue à « ${label(e)} » : ${err.message}. Déjà supprimé : ${deleted.join(' ; ') || 'rien'}.`);
+    }
+    deleted.push(label(e));
+  }
+  return { supprimees: deleted.join(' ; ') };
+}
+
 const HANDLERS = {
   async periode(apiKey, athleteId, input) {
     period(input, MAX_ANALYSIS_DAYS);
@@ -371,12 +423,17 @@ const HANDLERS = {
       calendarMarkers(apiKey, athleteId, input.debut, input.fin),
     ]);
     const detailed = compareIso(addDaysIso(input.debut, MAX_DETAILED_LIST_DAYS), input.fin) >= 0;
-    return { seances: calendar.map((s) => ({ ...sessionRow(s), ...(detailed ? {} : { description: undefined }) })).map(compact), ...markers };
+    const sessions = await withAthleteNotes(apiKey, calendar);
+    return { seances: sessions.map((s) => ({ ...sessionRow(s), ...(detailed ? {} : { description: undefined }) })).map(compact), ...markers };
   },
   async seance(apiKey, athleteId, { activity_id: id }) {
     if (!/^[A-Za-z0-9_-]{1,40}$/.test(String(id))) throw new Error('Identifiant de séance invalide.');
-    const { intervals, zones } = await getActivityIntervals(apiKey, id, { athleteId });
+    const [{ intervals, zones }, note] = await Promise.all([
+      getActivityIntervals(apiKey, id, { athleteId }),
+      getActivityNotes(apiKey, id).then(joinNotes, () => '(note illisible)'),
+    ]);
     return {
+      note_athlete: note && note.replace(/\s*\n\s*/g, '⏎'),
       min_par_zone: zones && Array.isArray(zones.minutes) ? zones.minutes.map((m) => round(m)) : null,
       intervalles: intervals.slice(0, MAX_INTERVALS).map((iv) => compact({
         n: iv.index,
@@ -447,4 +504,4 @@ const HANDLERS = {
   },
 };
 
-module.exports = { PERIODS, buildSnapshot, proposeSessions, addSessions, toText, ...HANDLERS };
+module.exports = { PERIODS, buildSnapshot, proposeSessions, addSessions, deleteSessions, toText, ...HANDLERS };

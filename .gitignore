@@ -6,5 +6,6 @@ node_modules/
 
 # Skill Claude : jeton de l'appli
 skills/training-coach/config.json
-training-coach.zip
+/training-coach/
+training-coach*.zip
 __pycache__/

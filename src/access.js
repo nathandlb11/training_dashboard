@@ -35,7 +35,7 @@ const accountOf = (session) => (session && accounts().find((a) => a.user === ses
 
 // ── Compte athlète : tout ce qui n'est pas listé est refusé ──────────────────────────────────
 const MOVE = /^\/planning\/event\/[\w-]+\/update$/;
-const ACTIVITY = /^\/(?:planning\/activity\/([\w-]+)\/intervals|map\/activity\/([\w-]+)\/route)$/;
+const ACTIVITY = /^\/(?:planning\/activity\/([\w-]+)\/(?:intervals|notes)|map\/activity\/([\w-]+)\/route)$/;
 const READ = [
   /^\/dashboard-data$/,
   /^\/dashboard\/(compare|export-csv)$/,

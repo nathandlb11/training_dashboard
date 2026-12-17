@@ -941,6 +941,8 @@
       tiles += metricTile('RPE', s.realRpe ?? '–', isExtra ? null : `prévu ${s.rpe ?? '–'}`);
     }
     html += `<div class="metric-grid">${tiles}</div>`;
+    const hasNotes = !isMissed && s.activityId != null && s.noteAuthorId != null;
+    if (hasNotes) html += `<div id="recapNotes"><p class="caption">Chargement de la note…</p></div>`;
     if (!isMissed && s.realNote) html += `<p class="recap-note">${escHtml(s.realNote)}</p>`;
 
     // Analyse avancée : vraie activité (pas une séance manquée) de course à pied/trail ou de vélo.
@@ -951,7 +953,24 @@
     el.recapBody.innerHTML = html;
     el.recapModal.style.display = 'flex';
     const gen = ++recapGen;
+    if (hasNotes) loadRecapNotes(s.activityId, gen);
     if (activityId && analysisSport) loadRecapAnalysis(activityId, analysisSport, isExtra ? null : s.zones || null, gen);
+  }
+
+  /** Notes laissées par l'athlète sur Intervals.icu, sous les métriques de la séance. */
+  async function loadRecapNotes(activityId, gen) {
+    const target = () => (gen === recapGen ? document.getElementById('recapNotes') : null);
+    try {
+      const res = await fetch(`/api/planning/activity/${encodeURIComponent(activityId)}/notes?${new URLSearchParams({ athleteId })}`);
+      const body = await res.json();
+      if (!target()) return;
+      if (!res.ok) throw new Error(body.error || 'Erreur de chargement.');
+      target().innerHTML = body.notes.length
+        ? `<div class="athlete-note"><h4>Note de l'athlète</h4>${body.notes.map((n) => `<p>${escHtml(n.text)}</p>`).join('')}</div>`
+        : '';
+    } catch (e) {
+      if (target()) target().innerHTML = `<p class="caption">Note de l'athlète indisponible : ${escHtml(e.message)}</p>`;
+    }
   }
 
   async function loadRecapAnalysis(activityId, sportKey, plannedZones, gen) {

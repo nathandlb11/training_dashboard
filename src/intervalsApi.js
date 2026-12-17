@@ -54,6 +54,7 @@ const TTL = {
   folders: 1 * HOUR,
   activity: 1 * HOUR,
   activityIntervals: 1 * HOUR,
+  activityMessages: 10 * MIN, // une note peut être ajoutée ou corrigée après coup
 };
 // Avec Redis, le cache mémoire reste court : une écriture faite sur une autre instance n'invalide
 // que Redis, et la mémoire locale ne doit pas resservir longtemps une donnée périmée.
@@ -258,6 +259,14 @@ function fetchActivity(apiKey, activityId) {
   );
 }
 
+/** Messages postés sur une activité (« notes » de l'athlète, réponses du coach). */
+function fetchActivityMessages(apiKey, activityId) {
+  return cachedRead(apiKey, ['activity-messages', apiKey, activityId], TTL.activityMessages, async () => {
+    const result = await intervalsApiRequest('GET', `/activity/${encodeURIComponent(activityId)}/messages`, apiKey);
+    return Array.isArray(result) ? result : [];
+  });
+}
+
 /** Flux seconde par seconde d'une activité (ex: time, velocity_smooth, ga_velocity), indexés par type.
  * Non mis en cache ici (volumineux) : l'appelant met en cache ce qu'il en dérive. */
 async function fetchActivityStreams(apiKey, activityId, types) {
@@ -320,6 +329,7 @@ module.exports = {
   fetchAthleteCurve,
   updateSportSettings,
   fetchActivityIntervals,
+  fetchActivityMessages,
   fetchActivityStreams,
   fetchActivityTrack,
   fetchGpsActivities,

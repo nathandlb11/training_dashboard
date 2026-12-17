@@ -862,6 +862,10 @@ hr.sep { border: none; border-top: 1px solid var(--border-soft); margin: 32px 0;
 .metric-value { font-size: 1.05rem; font-weight: 700; font-variant-numeric: tabular-nums; }
 .metric-sub { font-size: 0.72rem; color: var(--text-dim); }
 .recap-note { font-size: 0.84rem; font-style: italic; color: var(--text-dim); margin: 0 0 12px; white-space: pre-wrap; }
+.athlete-note { margin: 0 0 14px; padding: 10px 12px; border-left: 3px solid var(--accent); border-radius: 6px; background: var(--panel-2); }
+.athlete-note h4 { margin: 0 0 4px; font-size: 0.78rem; color: var(--text-dim); }
+.athlete-note p { margin: 0; font-size: 0.88rem; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; }
+.athlete-note p + p { margin-top: 8px; }
 .intervals-scroll { overflow-x: auto; }
 .chip-zonebar { flex: 0 0 100%; display: flex; gap: 1px; height: 3px; border-radius: 2px; overflow: hidden; margin-top: 1px; }
 .chip-zonebar span { min-width: 1px; }
