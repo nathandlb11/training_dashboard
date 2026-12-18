@@ -73,8 +73,12 @@ async function getActivityNotes(apiKey, activityId, authorId) {
  * Inclut aussi les activités réelles non planifiées ("hors plan", `status: 'extra'`) de la période.
  */
 async function getPlannedCalendar(apiKey, athleteId, start, end) {
-  const raw = await fetchCalendarEvents(apiKey, start, end, athleteId);
-  const rawActivities = await fetchIntervalsEvents(apiKey, start, end, athleteId);
+  // Trois lectures indépendantes, lancées ensemble : le calendrier n'attend que la plus lente.
+  const [raw, rawActivities, profile] = await Promise.all([
+    fetchCalendarEvents(apiKey, start, end, athleteId),
+    fetchIntervalsEvents(apiKey, start, end, athleteId),
+    fetchAthleteProfile(apiKey, athleteId).catch(() => null),
+  ]);
   const df = prepareActivities(rawActivities);
   const dfById = new Map(df.filter((a) => a.id != null).map((a) => [String(a.id), a]));
   const today = todayIso();
@@ -82,7 +86,6 @@ async function getPlannedCalendar(apiKey, athleteId, start, end) {
   const plannedRaw = (raw || []).filter((e) => ['WORKOUT', 'PLAN'].includes(String(e.category || '').toUpperCase()));
   // Minutes par zone (EF / grise / sub-seuil / VO2) de chaque séance, d'après son workout_doc :
   // alimente le graphique "Travail par zone" du calendrier.
-  const profile = await fetchAthleteProfile(apiKey, athleteId).catch(() => null);
   const zonesById = classifyPlannedSessions(
     profile,
     plannedRaw.filter((e) => e.id != null).map((e) => ({ key: String(e.id), type: e.type, description: e.description, workoutDoc: e.workout_doc }))

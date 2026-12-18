@@ -293,7 +293,8 @@
       if (gen !== athleteGen) return;
       chronicData = null;
     }
-    renderLoadChart();
+    // Bandeaux de semaine (charge / ACWR prévu) et graphique en dépendent.
+    refreshAll();
   }
 
   // ── Month calendar ────────────────────────────────────────────
@@ -1999,6 +2000,8 @@
   }
   renderMonthCalendar();
   fetchCalendarMonth(currentYear, currentMonth);
+  // Charge chronique (6 mois d'historique) chargée en parallèle : le calendrier n'attend pas.
+  if (!chronicData) loadChronicData();
   loadZoneHistory();
   applyChartVisibility();
 

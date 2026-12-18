@@ -1,7 +1,7 @@
 {
-  "name": "Training Load Dashboard",
-  "short_name": "Training Load",
-  "start_url": "/dashboard",
+  "name": "Cap — entraînement",
+  "short_name": "Cap",
+  "start_url": "/planning",
   "display": "standalone",
   "background_color": "#0a0c12",
   "theme_color": "#0a0c12",

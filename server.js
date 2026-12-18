@@ -127,21 +127,21 @@ app.use((req, res, next) => {
 function requireDashboardAuth(req, res, next) {
   if (!authConfigured() || req.account) return next();
 
-  const nextUrl = encodeURIComponent(req.originalUrl || '/dashboard');
+  const nextUrl = encodeURIComponent(req.originalUrl || '/planning');
   return res.redirect(`/login?next=${nextUrl}`);
 }
 
 app.get('/login', (req, res) => {
-  if (!authConfigured()) return res.redirect('/dashboard');
-  const next = typeof req.query.next === 'string' && req.query.next.startsWith('/') ? req.query.next : '/dashboard';
+  if (!authConfigured()) return res.redirect('/planning');
+  const next = typeof req.query.next === 'string' && req.query.next.startsWith('/') ? req.query.next : '/planning';
   res.render('login', { error: null, next });
 });
 
 app.post('/login', (req, res) => {
-  if (!authConfigured()) return res.redirect('/dashboard');
+  if (!authConfigured()) return res.redirect('/planning');
 
   const { username, password, next: nextUrl } = req.body;
-  const safeNext = typeof nextUrl === 'string' && nextUrl.startsWith('/') ? nextUrl : '/dashboard';
+  const safeNext = typeof nextUrl === 'string' && nextUrl.startsWith('/') ? nextUrl : '/planning';
 
   const account = username && password
     ? accounts().find((a) => timingSafeEqual(username, a.user) && timingSafeEqual(password, a.pass))
@@ -166,7 +166,7 @@ app.post('/logout', (req, res) => {
   res.redirect('/login');
 });
 
-app.get('/', requireDashboardAuth, (req, res) => res.redirect('/dashboard'));
+app.get('/', requireDashboardAuth, (req, res) => res.redirect('/planning'));
 app.get('/dashboard', requireDashboardAuth);
 app.get('/planning', requireDashboardAuth);
 app.get('/athlete', requireDashboardAuth);
@@ -177,7 +177,7 @@ app.use('/api/coach', coachApiRoutes);
 
 // API : session obligatoire dès qu'un identifiant est configuré. Seules les données lues par le
 // widget iOS acceptent aussi WIDGET_TOKEN (contrôlé dans routes/dashboard.js).
-const TOKEN_PATHS = /^\/(dashboard-data|widget-data|dashboard\/compare)\/?$/;
+const TOKEN_PATHS = /^\/(dashboard-data|widget-data|dashboard\/compare|dashboard\/pace-zones)\/?$/;
 app.use('/api', (req, res, next) => {
   if (!authConfigured() || req.account || TOKEN_PATHS.test(req.path)) return next();
   res.status(401).json({ error: 'Session expirée : recharge la page pour te reconnecter.' });
@@ -203,7 +203,7 @@ app.use((err, req, res, next) => {
 if (!process.env.VERCEL) {
   const PORT = process.env.PORT || 3000;
   app.listen(PORT, () => {
-    console.log(`Training Load Dashboard — http://localhost:${PORT}`);
+    console.log(`Cap — http://localhost:${PORT}`);
   });
 }
 

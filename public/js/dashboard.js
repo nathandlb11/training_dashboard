@@ -63,9 +63,8 @@
     return !els.historyEndToggle.checked || els.historyEnd.reportValidity();
   }
 
-  async function fetchData(params) {
-    const qs = new URLSearchParams(params).toString();
-    const res = await fetch(`/api/dashboard-data?${qs}`);
+  async function getJson(url) {
+    const res = await fetch(url);
     if (!res.ok) {
       const err = await res.json().catch(() => ({ error: 'Erreur inconnue' }));
       throw new Error(err.error || 'Erreur inconnue');
@@ -73,16 +72,59 @@
     return res.json();
   }
 
+  /** Dashboard sans les zones d'allure CAP (la partie lente), demandées ensuite par loadPaceZones. */
+  function fetchData(params) {
+    const qs = new URLSearchParams({ ...params, paceZones: '0' }).toString();
+    return getJson(`/api/dashboard-data?${qs}`);
+  }
+
+  /** Complète `data` avec les zones d'allure, sauf si une autre sélection a été demandée entre-temps. */
+  async function loadPaceZones(data, params, seq) {
+    if (!data || data.empty || !data.paceZonePending) return;
+    let pace = null;
+    try {
+      pace = (await getJson(`/api/dashboard/pace-zones?${new URLSearchParams(params).toString()}`)).paceZoneChart;
+    } catch (e) {
+      pace = null; // graphique alors limité au vélo, comme quand l'allure n'est pas disponible
+    }
+    if (seq !== requestSeq) return;
+    data.paceZoneChart = pace;
+    data.paceZonePending = false;
+    if (combinedDrawn) renderCombinedZoneChart(data);
+  }
+
+  /** Premier affichage : cartes grises animées et étape en cours, au lieu d'une page vide. */
+  function renderSkeleton() {
+    const card = '<div class="card"><div class="skeleton skeleton-title"></div><div class="skeleton skeleton-chart"></div></div>';
+    els.content.innerHTML = `
+      <div class="load-status" role="status"><span class="load-spinner"></span><span id="load-status-text">Récupération des activités Intervals.icu…</span></div>
+      <div class="grid-2 dash-charts">${card.repeat(4)}</div>`;
+    // Sans cache (1re ouverture de la journée), la lecture peut durer : on le dit plutôt que de laisser croire à un blocage.
+    const steps = [
+      [6000, 'Calcul de la charge, de l\'ACWR et des zones…'],
+      [15000, 'Toujours en cours : la première ouverture de la journée peut prendre jusqu\'à une minute.'],
+    ];
+    steps.forEach(([ms, text]) =>
+      setTimeout(() => {
+        const node = document.getElementById('load-status-text');
+        if (node) node.textContent = text;
+      }, ms)
+    );
+  }
+
   // Numéro de la dernière requête lancée : une réponse plus ancienne (ex. athlète précédent, plus
   // lente à revenir) est ignorée pour ne jamais afficher les données d'une autre personne.
   let requestSeq = 0;
+  let combinedDrawn = false; // graphique "Travail par zone" déjà dessiné pour les données affichées
 
   const runFilterChange = debounce(async () => {
     const seq = ++requestSeq;
     try {
-      const data = await fetchData(currentParams());
+      const params = currentParams();
+      const data = await fetchData(params);
       if (seq !== requestSeq) return;
       render(data, false);
+      loadPaceZones(data, params, seq);
     } catch (e) {
       if (seq !== requestSeq) return;
       els.content.innerHTML = `<div class="alert alert-error">${escapeHtml(e.message)}</div>`;
@@ -692,7 +734,7 @@
     filtersEl.style.display = 'flex';
     setVisible('hrzone-empty', false);
     const cap = document.getElementById('hrzone-caption');
-    if (cap) cap.textContent = plannedCaption(planned, '', 'de cibles d\u2019allure (CAP) ou de puissance (vélo)').trim();
+    if (cap) cap.textContent = plannedCaption(planned);
     const draw = () =>
       drawStackedZoneChart('hrZone', 'chart-hrzone', c.weeks, c.zoneIds, zoneLabelsFor(c.zoneIds, c.zoneBounds, 'bpm'), HR_ZONE_COLORS, c.rows, hrZoneSelection, null, null, planned);
     if (!hrZoneSelection) {
@@ -763,7 +805,6 @@
 
   // Cohérence de la charge de qualité (règles et pastilles) : public/js/quality-coherence.js
   const {
-    QUALITY_MIN_PCT, QUALITY_MAX_PCT, QUALITY_MAX_JUMP_PTS, QUALITY_LOOKBACK_WEEKS,
     computeQualityCoherence, coherenceFooterLines,
     weightedQuality, qualityLineDataset, qualityAxis, QUALITY_LINE_LABEL,
   } = window.QualityCoherence;
@@ -927,11 +968,9 @@
     });
   }
 
-  function plannedCaption(planned, label, estimatedFrom) {
-    if (!planned || !planned.workouts) return '';
-    return ` Barres claires = projection des ${planned.workouts} séance(s)${label ? ` ${label}` : ''} planifiée(s), d'après leurs cibles${
-      planned.hrEstimatedPct ? ` (${planned.hrEstimatedPct} % du temps estimé à partir ${estimatedFrom || 'de cibles FC'})` : ''
-    }.`;
+  /** Seule explication gardée sous les graphiques de zones (masquée sur téléphone). */
+  function plannedCaption(planned) {
+    return planned && planned.workouts ? 'Barres claires : séances planifiées.' : '';
   }
 
   /** Libellés "Zone (bornes %)" ; `upperInclusive` : bornes hautes incluses (≤). */
@@ -1000,6 +1039,18 @@
     const caption = document.getElementById('combined-caption');
     if (!filtersEl) return;
 
+    // Zones d'allure CAP encore en calcul (requête à part, la plus lente) : carte en attente.
+    if (data.paceZonePending) {
+      destroyChart('combinedZone');
+      setVisible('combined-wrap', false);
+      filtersEl.style.display = 'none';
+      subFiltersEl.style.display = 'none';
+      emptyEl.style.display = 'none';
+      caption.innerHTML = '<span class="zone-pending"><span class="load-spinner"></span>Calcul des zones d\'allure (lecture de chaque sortie CAP)…</span>';
+      return;
+    }
+    caption.textContent = ''; // complété plus bas (sinon le texte s'ajouterait à chaque nouveau rendu)
+
     const paceSrc = pace ? pace.pace : null;
     const runSports = [...new Set([...((paceSrc && paceSrc.sports) || []), ...((pace && pace.planned && pace.planned.sports) || [])])].sort();
     const bikeSports = [...new Set([...((bike && bike.sports) || []), ...((bike && bike.planned && bike.planned.sports) || [])])].sort();
@@ -1067,7 +1118,6 @@
         ...tag(bike && bike.planned && bike.planned.rows, 'Vélo', bikeSubSelection),
       ];
       const weeks = [...new Set([...((pace && pace.weeks) || []), ...((bike && bike.weeks) || [])])].sort();
-      caption.textContent = `CAP : zones d'allure de l'athlète (≤ ${((pace && pace.pctBounds) || [75, 90, 101]).join(' / ')} % de la vitesse seuil). Vélo : zones de puissance de l'athlète (${((bike && bike.pctBounds) || [75, 90, 100]).join(' / ')} % FTP). Références propres à chaque sortie.${data.meta.pastEnd ? '' : ' Barres claires = projection des séances planifiées.'}`;
       // Détail CAP / Vélo pour les zones jaune et rouge uniquement.
       const afterLabel = (ctx) => {
         const ds = ctx.dataset;
@@ -1084,7 +1134,7 @@
         drawStackedZoneChart('combinedZone', 'chart-combined', weeks, COMBINED_ZONE_IDS, COMBINED_ZONE_IDS, PACE_ZONE_COLORS,
           rows, new Set(['CAP', 'Vélo']), null, null, { rows: plannedRows }, { afterLabel, coherence: true });
     }
-    caption.textContent += ` Pastille de l'infobulle = qualité pondérée (sub-seuil ×1, VO2 ×2) : verte si ${QUALITY_MIN_PCT}–${QUALITY_MAX_PCT} % du temps et ≤ +${QUALITY_MAX_JUMP_PTS} pt vs moy. ${QUALITY_LOOKBACK_WEEKS} sem.`;
+    caption.textContent = data.meta.pastEnd ? '' : 'Barres claires : séances planifiées.';
     draw();
   }
 
@@ -1691,7 +1741,7 @@
     out.innerHTML = `
       ${isLine ? `<div class="cmp-legend">${legend}</div>` : ''}
       <div class="cmp-grid ${!isLine && periods.length > 2 ? 'cmp-grid-wide' : ''}">${blocks.map((b) => b.html).join('')}</div>
-      <p class="caption">Évolution = chaque période par rapport à la précédente ; % = part dans le total de la période. Temps en zone FC : zones FC Intervals.icu regroupées (Z1 / Z2-Z3 / Z4 / Z5-Z7). Temps en zone de travail : allure pour la CAP, puissance pour le vélo (mêmes paliers que « Travail par zone »). « Autre (sans zone) » = temps des séances sans FC, sans allure / puissance exploitable ou d'un sport sans zone de travail (muscu, rando…) : les totaux de temps sont ainsi identiques d'une donnée à l'autre.</p>`;
+      <p class="caption chart-note">Évolution : par rapport à la période précédente · % : part de la période.</p>`;
 
     blocks.forEach(({ m, slicesByPeriod, totals }) => (isLine ? drawCompareLine(m, slicesByPeriod, totals, periods) : drawComparePies(m, slicesByPeriod, totals)));
   }
@@ -1901,12 +1951,12 @@
           ${renderDailyAcwrWidget(data)}
           <div class="chart-wrap"><canvas id="chart-daily-acwr"></canvas></div>
           <p class="alert alert-info" id="daily-acwr-empty" style="display:none;">Pas assez d'historique : l'ACWR journalier nécessite 35 jours d'activités (7 + 28).</p>
-          ${data.meta.pastEnd ? '' : '<p class="caption">Pointillés = projection à partir des séances planifiées restantes.</p>'}
+          ${data.meta.pastEnd ? '' : '<p class="caption chart-note">Pointillés : projection.</p>'}
         </div>
         <div class="card">
           <h3 class="card-title">TRIMP hebdomadaire</h3>
           <div class="chart-wrap"><canvas id="chart-trimp"></canvas></div>
-          <p class="caption">2e mesure de charge, en complément du Foster/sRPE.${data.meta.pastEnd ? '' : ' Barres claires = TRIMP planifié estimé (pas de FC prévisionnelle réelle).'}</p>
+          ${data.meta.pastEnd ? '' : '<p class="caption chart-note">Barres claires : TRIMP planifié estimé.</p>'}
         </div>` : ''}
         <div class="card">
           <h3 class="card-title">HRV et FC de repos quotidiennes</h3>
@@ -1931,7 +1981,7 @@
           <div class="checkbox-group" id="hrzone-filters"></div>
           <div class="chart-wrap" id="hrzone-wrap"><canvas id="chart-hrzone"></canvas></div>
           <p class="alert alert-info" id="hrzone-empty" style="display:none;">Aucune donnée de zones FC sur la période sélectionnée.</p>
-          <p class="caption" id="hrzone-caption"></p>
+          <p class="caption chart-note" id="hrzone-caption"></p>
         </div>
         <div class="card" id="combined-card">
           <div class="card-head">
@@ -1941,19 +1991,16 @@
           <div class="subfilters" id="combined-subfilters"></div>
           <div class="chart-wrap" id="combined-wrap"><canvas id="chart-combined"></canvas></div>
           <p class="alert alert-info" id="combined-empty" style="display:none;">Aucune donnée d'allure CAP ni de puissance vélo sur la période sélectionnée.</p>
-          <p class="caption" id="combined-caption"></p>
+          <p class="caption chart-note" id="combined-caption"></p>
         </div>
         ${full ? `<div class="card">
           <h3 class="card-title">Efficiency Factor hebdomadaire</h3>
           <div class="chart-wrap"><canvas id="chart-ef"></canvas></div>
-          <p class="caption">Vélo : puissance normalisée / FC moyenne (axe gauche). CAP : VAP / FC moyenne (axe droit). Une hausse à intensité comparable traduit une meilleure efficacité aérobie.</p>
         </div>` : ''}
       </div>
 
       ${renderCompareCard()}
 
-      <hr class="sep" />
-      <p class="caption">Foster = icu_rpe × moving_time (minutes).</p>
     `;
 
     // Graphiques dessinés quand leur carte approche de l'écran (et non tous d'un coup) : sur
@@ -1968,17 +2015,30 @@
     lazyRender('chart-cap', () => renderCapChart(data));
     lazyRender('chart-bike', () => renderBikeChart(data));
     lazyRender('chart-hrzone', () => renderHrZoneChart(data));
-    lazyRender('chart-combined', () => renderCombinedZoneChart(data));
+    combinedDrawn = false;
+    lazyRender('chart-combined', () => {
+      combinedDrawn = true;
+      renderCombinedZoneChart(data);
+    });
     setupCompare();
   }
 
   // Démarrage
   if (boot.data) {
     render(boot.data, true);
+    loadPaceZones(boot.data, currentParams(), requestSeq);
   } else {
-    els.content.innerHTML = '<div class="alert alert-info">Chargement…</div>';
-    fetchData(currentParams())
-      .then((d) => render(d, true))
-      .catch((e) => (els.content.innerHTML = `<div class="alert alert-error">${e.message}</div>`));
+    renderSkeleton();
+    const seq = ++requestSeq;
+    const params = currentParams();
+    fetchData(params)
+      .then((d) => {
+        if (seq !== requestSeq) return; // filtre changé pendant le chargement : sa requête l'emporte
+        render(d, true);
+        loadPaceZones(d, params, seq);
+      })
+      .catch((e) => {
+        if (seq === requestSeq) els.content.innerHTML = `<div class="alert alert-error">${escapeHtml(e.message)}</div>`;
+      });
   }
 })();

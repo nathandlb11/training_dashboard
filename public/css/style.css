@@ -907,8 +907,8 @@ body {
 .brand-mark {
   width: 28px; height: 28px; border-radius: 8px;
   display: inline-flex; align-items: center; justify-content: center;
-  color: #fff;
-  background: linear-gradient(135deg, #ff8a5c 0%, var(--accent) 55%, #e2481a 100%);
+  color: #09090b;
+  background: #ff6b35;
   box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.12) inset, 0 6px 16px -6px rgba(255, 107, 53, 0.7);
 }
 .brand svg { background: none; padding: 0; width: 16px; height: 16px; box-shadow: none; color: inherit; border-radius: 0; }
@@ -1553,4 +1553,41 @@ main,
   .topbar .nav-athlete-select { min-width: 0; width: 100%; text-overflow: ellipsis; }
   .topbar .tabs { min-width: 0; }
   .topbar .tab { min-width: 0; flex: 1 1 auto; padding-left: 2px; padding-right: 2px; font-size: 0.78rem; }
+}
+
+/* Changement de page : barre de progression en haut de l'écran dès le clic sur un onglet */
+.nav-progress { display: none; }
+.nav-loading .nav-progress {
+  display: block; position: fixed; top: 0; left: 0; right: 0; height: 3px; overflow: hidden; z-index: 1000;
+  padding-top: env(safe-area-inset-top);
+}
+.nav-loading .nav-progress::before {
+  content: ""; position: absolute; bottom: 0; left: 0; height: 3px; width: 40%;
+  background: linear-gradient(90deg, transparent, var(--accent), transparent);
+  animation: loadbar 1s ease-in-out infinite;
+}
+
+/* Chargement initial : cartes grises animées + message d'étape */
+.load-status { display: flex; align-items: center; gap: 10px; color: var(--text-dim); font-size: 0.9rem; margin: 4px 0 16px; }
+.load-spinner {
+  width: 16px; height: 16px; border-radius: 50%; flex: none;
+  border: 2px solid var(--border); border-top-color: var(--accent); animation: spin 0.8s linear infinite;
+}
+@keyframes spin { to { transform: rotate(360deg); } }
+.skeleton {
+  border-radius: 8px;
+  background: linear-gradient(90deg, var(--border) 25%, rgba(127,127,127,0.18) 50%, var(--border) 75%);
+  background-size: 200% 100%; animation: shimmer 1.4s ease-in-out infinite;
+}
+@keyframes shimmer { from { background-position: 200% 0; } to { background-position: -200% 0; } }
+.skeleton-title { height: 14px; width: 55%; margin-bottom: 14px; }
+.skeleton-chart { height: 220px; }
+.zone-pending { display: flex; align-items: center; gap: 8px; }
+@media (prefers-reduced-motion: reduce) {
+  .skeleton, .load-spinner, .nav-loading .nav-progress::before { animation: none; }
+}
+
+/* Textes explicatifs sous les graphiques : masqués sur téléphone (sauf un calcul en cours) */
+@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
+  .chart-note:not(:has(.zone-pending)) { display: none; }
 }

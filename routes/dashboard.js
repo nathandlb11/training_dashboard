@@ -65,23 +65,23 @@ router.get('/dashboard', async (req, res) => {
   const params = parseQuery(req);
 
   let athletes = [];
-  let data = null;
   let error = null;
 
   try {
     athletes = await getAthleteOptions(apiKey, req.account);
     // Athlète de l'URL, sinon celui mémorisé (cookie) : la page est rendue directement pour lui.
     params.athleteId = resolveAthleteId(req, athletes);
-    data = await buildDashboardData({ apiKey, ...params });
   } catch (e) {
     error = e.message;
   }
 
+  // Page envoyée tout de suite, sans données : le navigateur affiche un état de chargement et les
+  // demande ensuite (/api/dashboard-data, puis /api/dashboard/pace-zones pour la partie la plus lente).
   res.render('dashboard', {
     apiKeyMissing: false,
     athletes,
     params,
-    bootstrapData: data,
+    bootstrapData: null,
     error,
     // Avec une session, le token est inutile : il donnerait accès aux autres athlètes.
     widgetToken: req.account ? '' : process.env.WIDGET_TOKEN || '',
@@ -94,8 +94,24 @@ router.get('/api/dashboard-data', requireWidgetToken, async (req, res) => {
 
   try {
     const params = parseQuery(req);
-    const data = await buildDashboardData({ apiKey, ...params });
+    const withPaceZones = req.query.paceZones !== '0';
+    const data = await buildDashboardData({ apiKey, ...params, withPaceZones });
     res.json(data);
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+// Zones d'allure CAP seules (mêmes paramètres que /api/dashboard-data) : demandées après le reste du
+// dashboard, car elles lisent le flux de chaque sortie (lent tant qu'il n'est pas en cache). Les
+// lectures Intervals.icu de la requête précédente sont en cache : seul le calcul est refait.
+router.get('/api/dashboard/pace-zones', requireWidgetToken, async (req, res) => {
+  const apiKey = getApiKey(req);
+  if (!apiKey) return res.status(400).json({ error: 'Clé API Intervals.icu manquante.' });
+
+  try {
+    const data = await buildDashboardData({ apiKey, ...parseQuery(req) });
+    res.json({ paceZoneChart: data.empty ? null : data.paceZoneChart });
   } catch (e) {
     res.status(500).json({ error: e.message });
   }

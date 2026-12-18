@@ -53,8 +53,8 @@ router.get('/planning', async (req, res) => {
     athletes = await getAthleteOptions(apiKey, req.account);
     // Athlète de l'URL, sinon celui mémorisé (cookie) : la page est rendue directement pour lui.
     athleteId = resolveAthleteId(req, athletes);
-    chronicData = await getChronicLoad(apiKey, athleteId, historyStart, historyEnd);
-    calendar = await getPlannedCalendar(apiKey, athleteId, calendarStart, calendarEnd);
+    // Page envoyée tout de suite : le calendrier du mois et la charge chronique sont chargés ensuite
+    // par le navigateur, en parallèle (le calendrier, léger, s'affiche sans attendre 6 mois d'historique).
   } catch (e) {
     error = e.message;
   }

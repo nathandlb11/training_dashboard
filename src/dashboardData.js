@@ -1606,6 +1606,9 @@ async function buildDashboardData({
   periodEnd,
   types,
   forecastWeeks = 52,
+  // false : zones d'allure CAP non calculées (les plus lentes : un flux par sortie à lire), à
+  // demander ensuite à part (paceZonePending: true dans la réponse).
+  withPaceZones = true,
 }) {
   // Toutes les lectures indépendantes partent en même temps : les appels faits plus bas (calendrier,
   // profil, bien-être) retrouvent la requête déjà en cours ou sa réponse en cache.
@@ -1824,10 +1827,12 @@ async function buildDashboardData({
   const hrZoneChart = buildHrZoneChart(f, canonicalWeeks, plannedCtx, athleteProfile);
   const powerZoneChart = buildPowerZoneChart(f, canonicalWeeks, athleteProfile, plannedCtx);
   let paceZoneChart = null;
-  try {
-    paceZoneChart = await buildPaceZoneChart(f, canonicalWeeks, athleteProfile, apiKey, plannedCtx);
-  } catch (e) {
-    paceZoneChart = null; // défensif : ne doit jamais faire échouer tout le dashboard
+  if (withPaceZones) {
+    try {
+      paceZoneChart = await buildPaceZoneChart(f, canonicalWeeks, athleteProfile, apiKey, plannedCtx);
+    } catch (e) {
+      paceZoneChart = null; // défensif : ne doit jamais faire échouer tout le dashboard
+    }
   }
 
   return {
@@ -1842,6 +1847,7 @@ async function buildDashboardData({
     hrZoneChart,
     powerZoneChart,
     paceZoneChart,
+    paceZonePending: !withPaceZones,
     efficiencyChart,
     wellnessChart,
     currentWeekSessions,
