@@ -80,11 +80,14 @@
   let zoneChart = null;
   let qualityLineHidden = localStorage.getItem('planning.qualityLineHidden') === '1';
   let calendarCache = {}; // "YYYY-MM" -> [sessions] | null (loading)
+  const freshOnlyMonths = new Set(); // mois modifiés depuis cette page : jamais réaffichés depuis le cache du navigateur
   // Compte athlète : les séances peuvent seulement être déplacées (contrôlé aussi par le serveur).
   const readOnly = Boolean(boot.readOnly);
   let pendingSessions = [];
   let libraryTargetDate = null; // date en attente de sélection dans la modale bibliothèque
-  let chartHidden = localStorage.getItem('planningChartHidden') === '1';
+  // Mode « Planifier » : graphique de charge et de zones affiché. Par défaut, le calendrier seul ;
+  // le mode reste actif le temps de la session de l'onglet (rechargement, changement de mois…).
+  let chartHidden = sessionStorage.getItem('planning.planMode') !== '1';
   const _today = new Date();
   let currentYear = _today.getFullYear();
   let currentMonth = _today.getMonth() + 1;
@@ -167,7 +170,7 @@
     confirmSendOk: $('confirmSendOk'),
     chartCard: $('chartCard'),
     chartBody: $('chartBody'),
-    toggleChartBtn: $('toggleChartBtn'),
+    planModeBtn: $('planModeBtn'),
     recapModal: $('recapModal'),
     recapTitle: $('recapTitle'),
     recapBody: $('recapBody'),
@@ -248,53 +251,69 @@
 
   async function loadIntervalsWorkouts() {
     el.intervalsLibrary.innerHTML = '<div class="lib-loading"><div class="spinner"></div><span>Chargement…</span></div>';
+    // La bibliothèque de séances appartient au compte principal, pas à l'athlète sélectionné
+    // dans le sélecteur — pas de paramètre athleteId ici (voir getWorkoutLibrary côté serveur).
+    // Dernière bibliothèque connue affichée tout de suite, puis la fraîche si elle a changé.
     try {
-      // La bibliothèque de séances appartient au compte principal, pas à l'athlète sélectionné
-      // dans le sélecteur — pas de paramètre athleteId ici (voir getWorkoutLibrary côté serveur).
-      const res = await fetch('/api/planning/workouts');
-      const body = await res.json();
-      if (!res.ok) throw new Error(body.error);
-      workoutFolders = body.folders || [];
-      intervalsWorkouts = (body.workouts || []).map((w) => {
-        const type = SPORT_TYPE_MAP[w.type] || w.type || 'Run';
-        return {
-          id: `intervals::${w.id}`,
-          source: 'intervals',
-          name: w.name || 'Sans nom',
-          type,
-          description: w.description || '',
-          moving_time: w.moving_time || 0,
-          rpe: null,
-          intervals_id: w.id,
-          folderPath: w.folderPath || '',
-        };
-      });
-      populateFolderFilter();
-      renderLibrary();
+      await CapCache.swr('workouts', () => fetchJsonOrThrow('/api/planning/workouts'), applyWorkouts);
     } catch (e) {
+      if (e.shownFromCache) return;
       el.intervalsLibrary.innerHTML = `<div class="alert alert-warning" style="margin:10px;">Bibliothèque Intervals.icu indisponible : ${escHtml(e.message)}</div>`;
     }
   }
 
+  /** Lecture JSON ; une réponse en erreur devient une exception portant le message du serveur. */
+  async function fetchJsonOrThrow(url) {
+    const res = await fetch(url);
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(body.error || `Erreur ${res.status}`);
+    return body;
+  }
+
+  function applyWorkouts(body) {
+    workoutFolders = body.folders || [];
+    intervalsWorkouts = (body.workouts || []).map((w) => {
+      const type = SPORT_TYPE_MAP[w.type] || w.type || 'Run';
+      return {
+        id: `intervals::${w.id}`,
+        source: 'intervals',
+        name: w.name || 'Sans nom',
+        type,
+        description: w.description || '',
+        moving_time: w.moving_time || 0,
+        rpe: null,
+        intervals_id: w.id,
+        folderPath: w.folderPath || '',
+      };
+    });
+    populateFolderFilter();
+    renderLibrary();
+  }
+
+  // Période par défaut (6 mois glissants) : même clé de cache d'un jour à l'autre.
+  const customHistory = ['historyStart', 'historyEnd'].some((k) => new URLSearchParams(location.search).has(k));
+
   async function loadChronicData() {
     const gen = athleteGen;
+    const params = new URLSearchParams({
+      athleteId,
+      historyStart: boot.historyStart || addDaysIso(todayIso(), -180),
+      historyEnd: boot.historyEnd || todayIso(),
+    });
+    const key = `chronic:${athleteId}:${customHistory ? `${params.get('historyStart')}:${params.get('historyEnd')}` : 'defaut'}`;
     try {
-      const params = new URLSearchParams({
-        athleteId,
-        historyStart: boot.historyStart || addDaysIso(todayIso(), -180),
-        historyEnd: boot.historyEnd || todayIso(),
+      // Dernière charge chronique connue tout de suite, puis la fraîche si elle a changé.
+      await CapCache.swr(key, () => fetchJsonOrThrow(`/api/planning/chronic?${params.toString()}`), (body) => {
+        if (gen !== athleteGen) return; // réponse d'un athlète précédent
+        chronicData = body.chronicData;
+        // Bandeaux de semaine (charge / ACWR prévu) et graphique en dépendent.
+        refreshAll();
       });
-      const res = await fetch(`/api/planning/chronic?${params.toString()}`);
-      const body = await res.json();
-      if (gen !== athleteGen) return; // réponse d'un athlète précédent
-      if (!res.ok) throw new Error(body.error);
-      chronicData = body.chronicData;
-    } catch (_) {
-      if (gen !== athleteGen) return;
+    } catch (e) {
+      if (gen !== athleteGen || e.shownFromCache) return;
       chronicData = null;
+      refreshAll();
     }
-    // Bandeaux de semaine (charge / ACWR prévu) et graphique en dépendent.
-    refreshAll();
   }
 
   // ── Month calendar ────────────────────────────────────────────
@@ -308,18 +327,23 @@
     const firstIso = `${year}-${mm}-01`;
     const lastDay = new Date(Date.UTC(year, month, 0)).getUTCDate();
     const lastIso = `${year}-${mm}-${String(lastDay).padStart(2, '0')}`;
-    try {
-      const res = await fetch(`/api/planning/calendar?athleteId=${encodeURIComponent(athleteId)}&start=${firstIso}&end=${lastIso}`);
-      const body = await res.json();
-      if (gen !== athleteGen) return; // réponse d'un athlète précédent : ne pas polluer le cache
-      calendarCache[mk] = res.ok ? (body.calendar || []) : [];
-    } catch (_) {
-      if (gen !== athleteGen) return;
-      calendarCache[mk] = [];
-    }
+    // Dernier état connu du mois affiché tout de suite, puis l'état frais s'il a changé. Pas après une
+    // modification envoyée depuis cette page : l'ancien état ferait réapparaître ce qui vient de changer.
+    const useCache = !freshOnlyMonths.has(mk);
     // Le graphique dépend aussi du cache calendrier (charge déjà planifiée sur les semaines futures) :
     // le rafraîchir ici, pas seulement la grille, sinon il resterait figé sur les données du chargement initial.
-    refreshAll();
+    const apply = (body) => {
+      if (gen !== athleteGen) return; // réponse d'un athlète précédent : ne pas polluer le cache
+      calendarCache[mk] = body.calendar || [];
+      refreshAll();
+    };
+    try {
+      await CapCache.swr(`cal:${athleteId}:${mk}`, () => fetchJsonOrThrow(`/api/planning/calendar?athleteId=${encodeURIComponent(athleteId)}&start=${firstIso}&end=${lastIso}`), apply, { useCache });
+    } catch (e) {
+      if (gen !== athleteGen || e.shownFromCache) return;
+      calendarCache[mk] = [];
+      refreshAll();
+    }
   }
 
   function dayCellHtml(date, inMonth, todayStr) {
@@ -1214,7 +1238,7 @@
       }
     }
 
-    touchedMonths.forEach((mk) => { delete calendarCache[mk]; });
+    touchedMonths.forEach((mk) => { delete calendarCache[mk]; freshOnlyMonths.add(mk); });
     if (errors.length) {
       el.sendResult.innerHTML = `<div class="alert alert-error">${okCount} action(s) envoyée(s), ${errors.length} erreur(s) : ${escHtml(errors.join(' · '))}</div>`;
     } else {
@@ -1371,13 +1395,17 @@
     });
   }
 
-  /** Affiche/masque le contenu du graphique de charge (option persistée en localStorage) pour laisser
-   * plus de place au calendrier ; le bouton lui-même reste visible pour pouvoir le réafficher.
-   * Ne (re)calcule le graphique que s'il redevient visible. */
+  /** Mode « Planifier » : affiche le graphique de charge et de zones au-dessus du calendrier, sinon
+   * calendrier seul. Le graphique n'est (re)calculé que s'il est visible. */
   function applyChartVisibility() {
-    if (el.chartBody) el.chartBody.style.display = chartHidden ? 'none' : '';
-    if (el.toggleChartBtn) el.toggleChartBtn.textContent = chartHidden ? '📈 Afficher le graphique' : '📉 Masquer le graphique';
-    if (!chartHidden) renderLoadChart();
+    const planning = !chartHidden && !readOnly;
+    if (el.chartCard) el.chartCard.style.display = planning ? '' : 'none';
+    document.body.classList.toggle('plan-mode', planning);
+    if (el.planModeBtn) {
+      el.planModeBtn.textContent = planning ? 'Terminer' : 'Planifier';
+      el.planModeBtn.setAttribute('aria-pressed', String(planning));
+    }
+    renderLoadChart();
   }
 
   // Graphiques absents du compte athlète, et masqués sur téléphone (même règle que dans style.css).
@@ -1570,21 +1598,22 @@
 
   async function loadZoneHistory() {
     const gen = athleteGen;
+    const qs = new URLSearchParams({ athleteId, start: addDaysIso(currentWeekIso(), -7 * ZONE_HISTORY_WEEKS), end: todayIso() });
     try {
-      const qs = new URLSearchParams({ athleteId, start: addDaysIso(currentWeekIso(), -7 * ZONE_HISTORY_WEEKS), end: todayIso() });
-      const res = await fetch(`/api/planning/zone-history?${qs.toString()}`);
-      const body = await res.json();
-      if (gen !== athleteGen) return;
-      if (!res.ok) throw new Error(body.error);
-      zoneHistory = body.byWeek || {};
-      zoneHistoryBySport = { ...zoneHistoryBySport, ...(body.byWeekSport || {}) };
-      if (!zoneHistoryFrom || qs.get('start') < zoneHistoryFrom) zoneHistoryFrom = qs.get('start');
-      renderMonthCalendar();
-    } catch (_) {
-      if (gen !== athleteGen) return;
+      // Dernier historique connu tout de suite, puis le frais s'il a changé.
+      await CapCache.swr(`zones:${athleteId}`, () => fetchJsonOrThrow(`/api/planning/zone-history?${qs.toString()}`), (body) => {
+        if (gen !== athleteGen) return;
+        zoneHistory = body.byWeek || {};
+        zoneHistoryBySport = { ...zoneHistoryBySport, ...(body.byWeekSport || {}) };
+        if (!zoneHistoryFrom || qs.get('start') < zoneHistoryFrom) zoneHistoryFrom = qs.get('start');
+        renderMonthCalendar();
+        renderLoadChart();
+      });
+    } catch (e) {
+      if (gen !== athleteGen || e.shownFromCache) return;
       zoneHistory = {};
+      renderLoadChart();
     }
-    renderLoadChart();
   }
 
   /** Zones d'une séance décrite en texte : cache, sinon demandée au serveur (par lot, en différé). */
@@ -1955,10 +1984,10 @@
   if (el.recapClose) el.recapClose.addEventListener('click', closeRecapModal);
   if (el.recapModal) el.recapModal.addEventListener('click', (e) => { if (e.target === el.recapModal) closeRecapModal(); });
 
-  if (el.toggleChartBtn) {
-    el.toggleChartBtn.addEventListener('click', () => {
+  if (el.planModeBtn) {
+    el.planModeBtn.addEventListener('click', () => {
       chartHidden = !chartHidden;
-      localStorage.setItem('planningChartHidden', chartHidden ? '1' : '0');
+      sessionStorage.setItem('planning.planMode', chartHidden ? '0' : '1');
       applyChartVisibility();
     });
   }

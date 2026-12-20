@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="fr">
 <head>
-  <%- include('partials/head', { pageTitle: 'Calendrier — Cap' }) %>
+  <%- include('partials/head', { pageTitle: 'Calendrier — CAP' }) %>
 </head>
 <body>
   <%- include('partials/nav') %>
@@ -30,10 +30,9 @@
           </div>
 
           <div class="pmc-sticky-wrap" id="pmcStickyWrap">
-            <div class="card" id="chartCard" style="padding:16px 18px;margin-bottom:0;<%= readOnly ? 'display:none;' : '' %>">
+            <div class="card" id="chartCard" style="padding:16px 18px;margin-bottom:0;display:none;">
               <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;">
                 <h3 class="card-title" style="margin:0;">Charge hebdo Foster &amp; ACWR · Travail par zone</h3>
-                <button class="btn-ghost btn-sm" id="toggleChartBtn" style="font-size:0.78rem;">📉 Masquer le graphique</button>
               </div>
               <div id="chartBody">
                 <div class="planning-charts">
@@ -52,7 +51,8 @@
             <span id="monthLabel" class="month-label"></span>
             <button class="icon-btn" id="nextMonth">›</button>
             <button class="btn-ghost" id="todayBtn" style="margin-left:8px;font-size:0.82rem;">Aujourd'hui</button>
-            <button class="btn-ghost" id="exportCsvBtn" style="margin-left:auto;font-size:0.82rem;"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>Exporter CSV</button>
+            <% if (!readOnly) { %><button class="btn-plan" id="planModeBtn" aria-pressed="false" style="margin-left:auto;">Planifier</button><% } %>
+            <button class="btn-ghost" id="exportCsvBtn" style="<%= readOnly ? 'margin-left:auto;' : '' %>font-size:0.82rem;"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>Exporter CSV</button>
           </div>
           <div id="monthGrid"></div>
       </div>

@@ -330,14 +330,20 @@
       period: $('fieldPeriod').value,
       gap: $('fieldGap').checked ? '1' : '0',
     });
+    const isRide = sport === 'ride';
     try {
-      const res = await fetch(`/api/athlete/field-data?${qs}`);
-      const data = await res.json();
-      if (gen !== fieldGen) return;
-      if (!res.ok) throw new Error(data.error || 'Erreur de chargement.');
-      body.innerHTML = sport === 'ride' ? rideFieldHtml(data) : runFieldHtml(data);
+      // Dernières données terrain connues tout de suite, puis les fraîches si elles ont changé.
+      await CapCache.swr(`field:${qs}`, async () => {
+        const res = await fetch(`/api/athlete/field-data?${qs}`);
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Erreur de chargement.');
+        return data;
+      }, (data) => {
+        if (gen !== fieldGen) return;
+        body.innerHTML = isRide ? rideFieldHtml(data) : runFieldHtml(data);
+      });
     } catch (e) {
-      if (gen !== fieldGen) return;
+      if (gen !== fieldGen || e.shownFromCache) return;
       body.innerHTML = `<p class="alert alert-error">${escHtml(e.message)}</p>`;
     }
   }
@@ -404,8 +410,19 @@
     return `<div class="athlete-grid-2">
       <div><h4 class="field-sub">Meilleurs temps ${d.gap ? '(VAP)' : ''}</h4>${records}${hrPointsHtml(d.hr)}</div>
       <div><h4 class="field-sub">Estimations</h4>${est ? `<table class="zone-table estimate-table"><thead><tr><th>Méthode</th><th>Estimation</th><th>Actuel</th><th></th></tr></thead><tbody>${est}</tbody></table>` : '<p class="caption">Pas assez de données.</p>'}
+        ${predictionsHtml(d.vdot)}
         <p class="caption">🏁 = activité marquée comme course. Le VDOT n'est calculé qu'à partir de 3 km.</p></div>
     </div>`;
+  }
+
+  /** Chronos prédits sur 5 km, 10 km, semi et marathon d'après le meilleur VDOT de la période. */
+  function predictionsHtml(vdot) {
+    const races = vdot ? C.predictRaces(vdot.value) : [];
+    if (!races.length) return '';
+    return `<h4 class="field-sub">Chronos prédits</h4>
+      <div class="predict-grid">${races.map((r) => `<div class="predict-cell"><span class="predict-label">${r.label}</span>
+        <strong class="predict-time">${C.fmtHms(r.timeS)}</strong><span class="caption">${C.fmtPace(r.paceS)}/km</span></div>`).join('')}</div>
+      <p class="caption">D'après le VDOT ${vdot.value} (${escHtml(vdot.from)}), sur parcours plat et avec une préparation adaptée à la distance.</p>`;
   }
 
   function rideFieldHtml(d) {

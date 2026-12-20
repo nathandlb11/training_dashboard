@@ -8,6 +8,7 @@ const { fetchIntervalsEvents } = require('../src/intervalsApi');
 const { prepareActivities, collectZoneIds, normalizeZoneTimes } = require('../src/calculations');
 const { rowsToCsv } = require('../src/csvExport');
 const { resolveAthleteId } = require('../src/athleteSelection');
+const { racePredictionReport } = require('../src/racePrediction');
 
 const router = express.Router();
 
@@ -105,6 +106,19 @@ router.get('/api/dashboard-data', requireWidgetToken, async (req, res) => {
 // Zones d'allure CAP seules (mêmes paramètres que /api/dashboard-data) : demandées après le reste du
 // dashboard, car elles lisent le flux de chaque sortie (lent tant qu'il n'est pas en cache). Les
 // lectures Intervals.icu de la requête précédente sont en cache : seul le calcul est refait.
+// Prédiction de chrono pour la course visée (la plus lente à calculer : intervalles des séances de
+// qualité), demandée par la carte « Objectif » après l'affichage du dashboard.
+router.get('/api/dashboard/race-prediction', async (req, res) => {
+  const apiKey = getApiKey(req);
+  if (!apiKey) return res.status(400).json({ error: 'Clé API Intervals.icu manquante.' });
+  try {
+    const r = await racePredictionReport(apiKey, String(req.query.athleteId || '0'), todayIso());
+    res.json({ trail: r.trail, prediction: r.prediction, steps: r.steps || [], goalDate: r.goal ? r.goal.date : null });
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
 router.get('/api/dashboard/pace-zones', requireWidgetToken, async (req, res) => {
   const apiKey = getApiKey(req);
   if (!apiKey) return res.status(400).json({ error: 'Clé API Intervals.icu manquante.' });

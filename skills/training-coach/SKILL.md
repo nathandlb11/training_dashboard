@@ -72,8 +72,33 @@ python3 scripts/coach.py periode 2025-10-01 2026-01-04 # bilan par semaine, pass
 python3 scripts/coach.py bien-etre 2026-01-01 2026-01-18
 python3 scripts/coach.py records Run 90d               # Run ou Ride ; 42d, 90d, 180d, 1y
 python3 scripts/coach.py bibliotheque                  # séances types
+python3 scripts/coach.py prediction                    # course visée : forme, chrono prédit, détail du calcul
+python3 scripts/coach.py prediction-trail 42 2000 "Nom" # trail : chrono sur un parcours (km, D+ en m)
+python3 scripts/coach.py courses                       # courses du calendrier (±1 an) avec event_id, distance, D+
+python3 scripts/coach.py course 2027-05-10 "Nom" B trail 32 --dplus 1500  # ajoute une course (aperçu sans --confirme)
+python3 scripts/coach.py course 2027-05-10 "Nom" A trail 32 --dplus 1500 --id <event_id>  # modifie une course
 ```
 
+- `prediction` explique la carte « Objectif » de l'appli : forme en fourchette (méthode RPE et charge
+  Intervals.icu « allures ») aujourd'hui, à J+7, au pic des 28 jours et le jour de la course ; chrono prédit
+  (allure seuil réglée dans Intervals.icu, légèrement ajustée (±2 %) par la relation allure ↔ FC des blocs
+  des 8 dernières semaines, endurance, séances tests AS5/AS10/AS21/AS42) avec la fourchette, la confiance et chaque étape du calcul.
+  Appuie-toi sur ce détail pour répondre aux questions sur la prédiction, sans refaire le calcul. Elle liste
+  aussi les séances planifiées qui ressemblent à des tests sans nom AS. Propose la liste ; **seulement après
+  accord**, renomme chacune avec `python3 scripts/coach.py renommer <event_id> "AS42 — …" --confirme`
+  (sans `--confirme` : aperçu).
+- `prediction-trail` prédit un trail d'après la distance et le D+ (lus dans le GPX) : distance-effort
+  (distance + coût du D+), loi de Riegel calée sur les trails passés retenus (par défaut les courses du
+  calendrier Intervals.icu ; `--inclure` / `--exclure` avec des ids d'activité, parmi les trails proposés en
+  fin de réponse), pondérés par ancienneté (demi-vie 12 mois) et proximité de distance. Donne la fourchette
+  et chaque étape. La sélection faite dans l'onglet Compétition reste dans le navigateur : demande-la si besoin.
+- `courses` liste les objectifs (et courses passées) avec leur `event_id`. `course` ajoute une course au
+  calendrier (A, B ou C ; date passée possible, pour enregistrer une ancienne course) ou, avec `--id`, modifie
+  une course existante (tous les champs sont réécrits : redonne ceux qui ne changent pas). **Seulement après
+  accord**, avec `--confirme` (sans : aperçu).
+- Zones de forme (Intervals.icu) : > +20 % trop frais, +5 à +20 % frais, −10 à +5 % zone grise, −30 à −10 %
+  optimal, < −30 % surcharge. `etat` donne la forme du jour et sa zone, et la VFC / FC de repos du jour avec
+  leur zone (norme personnelle des 60 jours précédents).
 - `etat` donne la date du jour, les réglages, les courses, les cycles, les 5 dernières semaines et celles
   planifiées : il suffit aux questions simples. Ensuite, demande seulement ce qui manque, sur la période la
   plus courte. Les étapes des séances à venir ne sont données que jusqu'à 14 jours.

@@ -1,4 +1,4 @@
-# Training Load Dashboard — Node.js
+# CAP — Training Load Dashboard (Node.js)
 
 Portage Node.js (Express + EJS + Chart.js) du dashboard Streamlit
 `training_load_dashboard_api.py`. Fonctionne en serveur "tout-en-un" :
@@ -8,9 +8,11 @@ filtres interactifs.
 
 ## Fonctionnalités
 
-- **Dashboard** : ACWR journalier glissant (charge 7 jours / moyenne
-  hebdo des 28 jours précédents) avec projection sur les séances planifiées
-  et widget du jour / J+7 / pic et creux à 28 jours, TRIMP hebdomadaire (2e mesure de
+- **Compétition** : course visée (forme le jour J, chrono prédit et détail du calcul), courses à
+  venir (ajout ou modification d'une course, passée ou à venir, dans le calendrier Intervals.icu ;
+  API coach : `GET /api/coach/courses`, `POST /api/coach/course` et `/course/:id`), prédiction trail à partir d'un GPX calée sur les trails passés.
+- **Dashboard** : KPI du jour (VFC et FC de repos colorées selon la norme 60 jours, forme du jour, heures
+  d'entraînement et km / D+ à pied sur 7 jours, comparés aux 7 jours d'avant), ACWR hebdomadaire, TRIMP hebdomadaire (2e mesure de
   charge, réel + estimation planifiée à partir des zones de la séance ou,
   à défaut, du TRIMP moyen des séances similaires), volume CAP (km / D+ /
   heures), volume vélo (km / D+ / heures / kJ), temps hebdomadaire dans
@@ -114,6 +116,53 @@ Demande ensuite par exemple : « Comment s'est passée ma semaine ? ».
 | POST | `suppression` | suppression de séances à venir (`confirme: true`, sinon aperçu) |
 
 En-tête `Authorization: Bearer <jeton>` ; `athlete=i123456` pour un autre athlète ; réponses en texte.
+
+## Onglet Compétition : objectif, forme et chronos prédits
+
+Code : `src/racePrediction.js`. Détail lisible par Claude : `GET /api/coach/prediction` (skill : `coach.py prediction`).
+
+- **Forme** = (fitness − fatigue) / fitness, moyennes exponentielles 42 j et 7 j de la charge
+  quotidienne, réalisée puis planifiée. Deux mesures de la charge, d'où une fourchette : RPE × minutes
+  (Foster) et charge Intervals.icu (« allures » : calculée par Intervals.icu depuis l'allure, la FC
+  ou la puissance). Affichée dans l'onglet Compétition (jour J, évolution de la fitness) et dans les
+  KPI du jour (forme du jour). Couleurs selon les zones d'Intervals.icu : > +20 % trop frais,
+  +5 à +20 % frais, −10 à +5 % zone grise, −30 à −10 % optimal, < −30 % surcharge.
+- **VFC et FC de repos du jour** : comparées à la norme personnelle des 60 jours précédents. VFC en
+  écarts-types (< −1,5 très basse, −1,5 à −0,5 basse, normale jusqu'à +1,5, au-delà haute) ; FC de
+  repos en bpm (normale jusqu'à +2,5, élevée jusqu'à +5, au-delà très élevée). Zones aussi dans l'API coach (`etat`). Zone visée un jour de course : +5 à +25 %.
+- **Chrono prédit** (course sur route de distance connue), en fourchette avec un indice de confiance :
+  1. base : allure seuil réglée dans Intervals.icu (profil, course à pied) ; à défaut, estimation par la FC ;
+  2. léger ajustement par les séances récentes : blocs de travail (intervalles WORK de 3 min et plus) des
+     8 dernières semaines, ramenés au seuil par la réserve de FC
+     (allure × (FC seuil − FC repos) / (FC bloc − FC repos)) ; un quart de l'écart avec le seuil
+     d'Intervals, ±2 % au plus, appliqué s'il y a au moins 3 blocs ;
+  3. allure seuil → VDOT de Daniels → temps sur la distance ;
+  4. endurance (semi, marathon) : sortie longue et volume hebdo réalisés et planifiés ;
+  5. fourchette ±1,5 % (élargie de la moitié de l'ajustement) ;
+  6. séances tests nommées **AS5, AS10, AS21, AS42** : allure tenue et dérive cardiaque (au-delà de
+     5 %, ralentissement proportionnel) ; 40 % du résultat, 70 % sur les 6 dernières semaines.
+- **Prédiction trail** (GPX lu dans le navigateur : distance, D+, profil) : distance-effort = distance
+  + coût × D+ (4,5 m de plat par m de D+, jusqu'à 10 en montagne), puis loi de Riegel sur la
+  distance-effort à partir de chaque trail passé retenu : par défaut les courses du calendrier
+  Intervals.icu (RACE A/B/C, sur 3 ans, appariées à l'activité du jour) ; l'athlète coche ou décoche
+  aussi ses activités trail les plus intenses des 24 derniers mois (charge par heure), choix gardé dans
+  le navigateur. Exposant calé sur l'athlète si ses trails ont des distances assez différentes
+  (1,05 à 1,25), sinon 1,15. Pondération :
+  ancienneté (demi-vie 12 mois) × proximité de distance. Médiane pondérée, quartiles = fourchette
+  (±4 % au moins). API coach : `GET /api/coach/prediction-trail?distance_km=&dplus=`.
+- **Athlète → Tests** : chronos sur 5 km, 10 km, semi et marathon d'après le meilleur VDOT des records.
+
+## Vitesse de chargement
+
+- **Région** : `vercel.json` place les fonctions à Francfort (`fra1`), près de l'utilisateur et
+  d'Intervals.icu. La base Upstash Redis doit être dans une région européenne elle aussi (par
+  exemple `eu-central-1`) : sinon chaque lecture du cache retraverse l'Atlantique.
+- **Fichiers statiques** : `public/` est servi directement par le CDN de Vercel, sans passer par
+  le serveur Node. Les fichiers appelés avec `?v=<empreinte>` y sont gardés un an.
+- **Dernières données connues** (`public/js/data-cache.js`) : chaque page garde ses dernières
+  réponses dans le navigateur (IndexedDB), les affiche tout de suite à l'ouverture puis les
+  remplace par les données fraîches si elles ont changé (badge « Mise à jour… » en bas à droite).
+  Tout est vidé à la déconnexion.
 
 ## Cache partagé (quota de l'API Intervals.icu)
 

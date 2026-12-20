@@ -1,10 +1,10 @@
 {
-  "name": "Cap — entraînement",
-  "short_name": "Cap",
+  "name": "CAP — entraînement",
+  "short_name": "CAP",
   "start_url": "/planning",
   "display": "standalone",
-  "background_color": "#0a0c12",
-  "theme_color": "#0a0c12",
+  "background_color": "#000000",
+  "theme_color": "#000000",
   "orientation": "portrait-primary",
   "icons": [
     { "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png" },

@@ -93,6 +93,64 @@
     if (combinedDrawn) renderCombinedZoneChart(data);
   }
 
+  // ── Dernières données connues (cache du navigateur) ─────────────────────────────────────────
+  // La période par défaut (6 mois glissants jusqu'à aujourd'hui) garde la même clé d'un jour à
+  // l'autre : c'est justement à la première ouverture de la journée que le serveur est le plus lent.
+  const defaultHistoryStart = boot.params.historyStart;
+  function cacheKey(params) {
+    const start = params.historyStart === defaultHistoryStart ? 'defaut' : params.historyStart;
+    return `dash:${params.athleteId}:${start}:${params.historyEnd || ''}`;
+  }
+
+  /** Remplace les zones d'allure des données affichées et redessine leur graphique s'il est visible. */
+  function applyPace(data, pace) {
+    data.paceZoneChart = pace;
+    data.paceZonePending = false;
+    if (combinedDrawn) renderCombinedZoneChart(data);
+  }
+
+  /**
+   * Charge le dashboard : dernières données connues tout de suite, puis données fraîches (redessinées
+   * seulement si elles ont changé), puis zones d'allure CAP (la partie lente), même principe.
+   */
+  async function loadDashboard(params, seq) {
+    const key = cacheKey(params);
+    let shown = null; // données actuellement affichées
+    let base = null;
+    try {
+      base = await CapCache.swr(`${key}:base`, () => fetchData(params), (data, fromCache) => {
+        if (seq !== requestSeq) return;
+        render(data, false);
+        shown = data;
+        els.content.classList.remove('is-loading');
+        if (fromCache && data.paceZonePending) {
+          CapCache.get(`${key}:pace`).then((text) => {
+            if (text !== undefined && shown === data && data.paceZonePending && seq === requestSeq) applyPace(data, JSON.parse(text));
+          });
+        }
+      });
+    } catch (e) {
+      if (seq !== requestSeq) return;
+      if (!e.shownFromCache) els.content.innerHTML = `<div class="alert alert-error">${escapeHtml(e.message)}</div>`;
+      return;
+    } finally {
+      if (seq === requestSeq) els.content.classList.remove('is-loading');
+    }
+
+    if (seq !== requestSeq || !shown || !base || base.empty || !base.paceZonePending) return;
+    let pace;
+    try {
+      pace = (await getJson(`/api/dashboard/pace-zones?${new URLSearchParams(params).toString()}`)).paceZoneChart;
+    } catch (e) {
+      // Graphique alors limité au vélo, comme quand l'allure n'est pas disponible (sauf s'il en avait déjà).
+      if (seq === requestSeq && shown.paceZonePending) applyPace(shown, null);
+      return;
+    }
+    if (seq !== requestSeq) return;
+    CapCache.set(`${key}:pace`, JSON.stringify(pace));
+    if (shown.paceZonePending || JSON.stringify(shown.paceZoneChart) !== JSON.stringify(pace)) applyPace(shown, pace);
+  }
+
   /** Premier affichage : cartes grises animées et étape en cours, au lieu d'une page vide. */
   function renderSkeleton() {
     const card = '<div class="card"><div class="skeleton skeleton-title"></div><div class="skeleton skeleton-chart"></div></div>';
@@ -119,18 +177,7 @@
 
   const runFilterChange = debounce(async () => {
     const seq = ++requestSeq;
-    try {
-      const params = currentParams();
-      const data = await fetchData(params);
-      if (seq !== requestSeq) return;
-      render(data, false);
-      loadPaceZones(data, params, seq);
-    } catch (e) {
-      if (seq !== requestSeq) return;
-      els.content.innerHTML = `<div class="alert alert-error">${escapeHtml(e.message)}</div>`;
-    } finally {
-      if (seq === requestSeq) els.content.classList.remove('is-loading');
-    }
+    await loadDashboard(currentParams(), seq);
   }, 350);
 
   function onFilterChange() {
@@ -174,30 +221,67 @@
   // KPIs
   // ------------------------------------------------------------
   const KPI_ICON = {
+    pulse: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 12 7 12 10 5 14 19 17 12 21 12"/></svg>',
     flame: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8.5 14.5A2.5 2.5 0 0 0 11 17a2.5 2.5 0 0 0 2.5-2.5c0-1.38-.5-2-1-3-1.072-2.143-.224-4.054 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7.5 7.5 0 1 1-15 0c0-1.153.433-2.294 1-3 1.464-1.85 2.5-3.5 2.5-3.5"/></svg>',
     clock: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/></svg>',
     mountain: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m8 3 4 8 5-5 5 15H2L8 3z"/></svg>',
     check: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="16" rx="2"/><line x1="3" y1="10" x2="21" y2="10"/><path d="m9 15 2 2 4-4"/></svg>',
   };
 
+  /** KPI du jour : HRV et FC de repos, forme du jour, heures sur 7 jours (tous sports), km et D+ à pied sur 7 jours. */
   function renderKpis(data) {
-    const k = data.kpis;
+    const t = data.todayKpis;
+    if (!t) return '';
+    const past = data.meta.pastEnd;
+    const l = t.last7;
+    const p = t.prev7;
+    const delta = (cur, prev, unit) => {
+      if (!prev && !cur) return 'aucune séance';
+      const d = cur - prev;
+      return `${d >= 0 ? '+' : '−'}${Math.abs(d).toFixed(1)} ${unit} vs 7 j d'avant`;
+    };
+    // VFC et FC de repos : dernière valeur connue, colorée selon sa zone (norme personnelle 60 j).
+    const w = t.wellness || {};
+    const wv = (m, unit) => (m ? `<span${m.zone ? ` style="color:${m.zone.color}"` : ''}>${Math.round(m.value)}</span> <small>${unit}</small>` : '–');
+    const wz = (m, name) => (m && m.zone ? `${name} <b style="color:${m.zone.color}">${m.zone.label.toLowerCase()}</b>` : '');
+    const wTitle = (m, name, unit) => (m && m.baseline ? `${name} ${Math.round(m.value)} ${unit} · norme 60 j ${Math.round(m.baseline.mean)} ± ${m.baseline.sd} · moyenne 7 j ${Math.round(m.avg7)}${m.zone ? ` · ${m.zone.label} : ${m.zone.hint}` : ''}` : '');
+    const wDate = (w.hrv && w.hrv.date) || (w.rhr && w.rhr.date);
+    const stale = wDate && wDate !== t.date ? ` · ${formatFr(wDate)}` : '';
+    const fz = t.form && t.form.zone;
     const items = [
-      { icon: 'flame', color: 'var(--accent)', label: 'Charge Foster', value: Math.round(k.totalLoad) },
-      { icon: 'clock', color: 'var(--accent-2)', label: 'Temps', value: k.totalTimeFmt },
-      { icon: 'mountain', color: 'var(--green)', label: 'D+', value: `${Math.round(k.totalDplus)} m` },
-      { icon: 'check', color: 'var(--orange)', label: 'Séances', value: k.sessions },
+      {
+        icon: 'pulse', color: 'var(--accent)', label: 'VFC · FC repos',
+        value: w.hrv || w.rhr ? `${wv(w.hrv, 'ms')} · ${wv(w.rhr, 'bpm')}` : '–',
+        sub: w.hrv || w.rhr ? `${[wz(w.hrv, 'VFC'), wz(w.rhr, 'FC')].filter(Boolean).join(' · ') || 'norme en cours de calcul'}${stale}` : 'pas de donnée',
+        title: [wTitle(w.hrv, 'VFC', 'ms'), wTitle(w.rhr, 'FC repos', 'bpm')].filter(Boolean).join('\n'),
+      },
+      {
+        icon: 'flame', color: 'var(--green)', label: 'Forme du jour',
+        value: t.form ? `<span${fz ? ` style="color:${fz.color}"` : ''}>${fmtFormRange(t.form)}</span>` : '–',
+        sub: t.form ? (fz ? `<b style="color:${fz.color}">${fz.label}</b> · ${fz.hint}` : '') : past ? 'sans objet' : "pas assez d'historique",
+        title: t.form ? `RPE ${fmtSigned(t.form.rpe)} % · allures ${fmtSigned(t.form.allures)} % · zones Intervals.icu : > +20 trop frais, +5/+20 frais, −10/+5 zone grise, −30/−10 optimal, < −30 surcharge` : '',
+      },
+      {
+        icon: 'clock', color: 'var(--accent-2)', label: 'Entraînement · 7 j',
+        value: fmtHours(l.hours), sub: delta(l.hours, p.hours, 'h'),
+      },
+      {
+        icon: 'mountain', color: 'var(--orange)', label: 'À pied · 7 j',
+        value: `${l.runKm.toFixed(1)} <small>km</small> · ${Math.round(l.runDplus)} <small>m D+</small>`,
+        sub: delta(l.runKm, p.runKm, 'km'),
+      },
     ];
     return `
-      <div class="kpis">
+      <div class="kpis kpis-today">
         ${items
           .map(
             (it) => `
-          <div class="kpi">
+          <div class="kpi"${it.title ? ` title="${it.title}"` : ''}>
             <div class="kpi-icon" style="--kpi-color:${it.color}">${KPI_ICON[it.icon]}</div>
-            <div>
+            <div class="kpi-body">
               <div class="label">${it.label}</div>
               <div class="value">${it.value}</div>
+              <div class="sub">${it.sub}</div>
             </div>
           </div>`
           )
@@ -206,167 +290,16 @@
   }
 
   // ------------------------------------------------------------
-  // Graphique 1 — ACWR journalier (7j glissants / 28j précédents) + projection
+  // Formats : forme (fourchette RPE / allures)
   // ------------------------------------------------------------
-  const PROJECTION_HORIZON_DAYS = 28;
   const PLAN_LABELS = new Set(['Charge planifiée', 'ACWR projeté']); // sans objet avec une date de fin passée
 
-  function acwrColor(v) {
-    if (v == null) return 'var(--text-faint)';
-    if (v < 0.8) return 'var(--accent-2)';
-    if (v < 1.0) return 'var(--orange)';
-    if (v <= 1.3) return 'var(--green)';
-    if (v <= 1.5) return 'var(--orange)';
-    return 'var(--red)';
+  const fmtSigned = (v) => (v == null ? '–' : `${v > 0 ? '+' : ''}${v}`);
+  /** Fourchette de forme : « +8 à +14 % », ou une seule valeur si les deux méthodes concordent. */
+  function fmtFormRange(r) {
+    if (!r) return '–';
+    return r.min === r.max ? `${fmtSigned(r.min)} %` : `${fmtSigned(r.min)} à ${fmtSigned(r.max)} %`;
   }
-
-  function fmtAcwr(v) {
-    return v == null ? '—' : v.toFixed(2);
-  }
-
-  /** Widget : ACWR du jour réel / projeté + J+7 et extrêmes projetés sur l'horizon (pics, affûtage). */
-  function renderDailyAcwrWidget(data) {
-    const c = data.dailyAcwrChart;
-    const t = c.today;
-    if (!t) return '';
-    const idx = c.dates.indexOf(t.date);
-    const upcoming = [];
-    for (let i = idx + 1; i < c.dates.length && i <= idx + PROJECTION_HORIZON_DAYS; i++) {
-      if (c.projected[i] != null) upcoming.push({ date: c.dates[i], acwr: c.projected[i] });
-    }
-    const j7 = idx >= 0 && c.projected[idx + 7] != null ? { date: c.dates[idx + 7], acwr: c.projected[idx + 7] } : null;
-    const peak = upcoming.length ? upcoming.reduce((a, b) => (b.acwr > a.acwr ? b : a)) : null;
-    const low = upcoming.length ? upcoming.reduce((a, b) => (b.acwr < a.acwr ? b : a)) : null;
-
-    const tile = (label, v, sub) => `
-      <div class="acwr-tile">
-        <div class="label">${label}</div>
-        <div class="value" style="color:${acwrColor(v)}">${fmtAcwr(v)}</div>
-        <div class="sub">${sub}</div>
-      </div>`;
-    const chronicTxt = t.chronic != null ? ` / ${Math.round(t.chronic)}` : '';
-    if (data.meta.pastEnd) {
-      return `<div class="acwr-widget">${tile(`ACWR au ${formatFr(t.date)}`, t.acwr, `7j : ${Math.round(t.acute)}${chronicTxt}`)}</div>`;
-    }
-    return `
-      <div class="acwr-widget">
-        ${tile('ACWR du jour', t.acwr, `7j : ${Math.round(t.acute)}${chronicTxt}`)}
-        ${tile('Projeté du jour', t.projectedAcwr, t.projectedAcute !== t.acute ? `avec plan du jour : ${Math.round(t.projectedAcute)}` : 'aucune séance restante')}
-        ${tile('Projeté J+7', j7 && j7.acwr, j7 ? formatFr(j7.date) : 'pas de plan')}
-        ${tile(`Pic ${PROJECTION_HORIZON_DAYS}j`, peak && peak.acwr, peak ? formatFr(peak.date) : 'pas de plan')}
-        ${tile(`Creux ${PROJECTION_HORIZON_DAYS}j`, low && low.acwr, low ? formatFr(low.date) : 'pas de plan')}
-      </div>`;
-  }
-
-  function renderDailyAcwrChart(data) {
-    destroyChart('dailyAcwr');
-    const el = document.getElementById('chart-daily-acwr');
-    const c = data.dailyAcwrChart;
-    const empty = document.getElementById('daily-acwr-empty');
-    if (!c.dates.length || !c.real.concat(c.projected).some((v) => v != null)) {
-      el.parentElement.style.display = 'none';
-      empty.style.display = 'block';
-      return;
-    }
-
-    const band = (y) => c.dates.map((d) => ({ x: d, y }));
-    const maxLoad = Math.max(0, ...c.load.map((v, i) => v + c.plannedLoad[i]));
-    const datasets = [
-      {
-        type: 'bar',
-        label: 'Charge réelle',
-        data: c.dates.map((d, i) => ({ x: d, y: c.load[i] })),
-        backgroundColor: 'rgba(53,196,111,0.45)',
-        stack: 'dailyLoad',
-        yAxisID: 'yLoad',
-        order: -1,
-      },
-      {
-        type: 'bar',
-        label: 'Charge planifiée',
-        data: c.dates.map((d, i) => ({ x: d, y: c.plannedLoad[i] })),
-        backgroundColor: 'rgba(245,166,35,0.4)',
-        stack: 'dailyLoad',
-        yAxisID: 'yLoad',
-        order: -1,
-      },
-      { type: 'line', label: '', data: band(1.0), borderColor: '#666', borderDash: [4, 4], borderWidth: 1, pointRadius: 0, order: 10 },
-      {
-        type: 'line',
-        label: 'Zone 1,0 – 1,3',
-        data: band(1.3),
-        borderColor: '#666',
-        borderDash: [4, 4],
-        borderWidth: 1,
-        pointRadius: 0,
-        backgroundColor: 'rgba(53,196,111,0.12)',
-        fill: '-1',
-        order: 10,
-      },
-      {
-        type: 'line',
-        label: 'ACWR journalier',
-        data: c.dates.map((d, i) => ({ x: d, y: c.real[i] })),
-        borderColor: '#4a90d9',
-        borderWidth: 2.5,
-        pointRadius: 0,
-        tension: 0.15,
-      },
-      {
-        type: 'line',
-        label: 'ACWR projeté',
-        data: c.dates.map((d, i) => ({ x: d, y: c.projected[i] })),
-        borderColor: '#f5a623',
-        borderDash: [6, 4],
-        borderWidth: 2,
-        pointRadius: 0,
-        tension: 0.15,
-      },
-    ];
-
-    charts.dailyAcwr = new Chart(el.getContext('2d'), {
-      data: { datasets: data.meta.pastEnd ? datasets.filter((d) => !PLAN_LABELS.has(d.label)) : datasets },
-      options: {
-        responsive: true,
-        maintainAspectRatio: false,
-        interaction: { mode: 'index', intersect: false },
-        plugins: {
-          legend: { labels: { color: '#d4d4d8', filter: (item) => item.text !== '' } },
-          tooltip: {
-            filter: (item) => item.dataset.label !== '' && item.dataset.label !== 'Zone 1,0 – 1,3' && item.raw.y != null,
-            callbacks: {
-              label: (ctx) => {
-                if (ctx.dataset.type === 'bar') return `${ctx.dataset.label} : ${Math.round(ctx.raw.y || 0)}`;
-                return `${ctx.dataset.label} : ${ctx.raw.y.toFixed(2)}`;
-              },
-              afterBody: (items) => {
-                const i = items[0] && items[0].dataIndex;
-                if (i == null) return [];
-                const lines = ['', `Charge 7j : ${Math.round(c.acute[i])}`];
-                if (c.chronic[i] != null) lines.push(`Chronique (moy. hebdo 28j préc.) : ${Math.round(c.chronic[i])}`);
-                return lines;
-              },
-            },
-          },
-        },
-        scales: {
-          x: baseTimeScale(),
-          y: { title: { display: true, text: 'ACWR', color: '#8b8d98' }, ticks: { color: '#8b8d98' }, grid: { color: 'rgba(255,255,255,0.06)' }, afterFit(s) { s.width = 70; } },
-          yLoad: {
-            stacked: true,
-            position: 'right',
-            beginAtZero: true,
-            max: maxLoad > 0 ? maxLoad * 3 : undefined,
-            title: { display: true, text: 'Charge Foster / jour', color: '#8b8d98' },
-            ticks: { color: '#8b8d98' },
-            grid: { drawOnChartArea: false },
-            afterFit(s) { s.width = 70; },
-          },
-        },
-      },
-    });
-  }
-
   function formatFr(iso) {
     if (!iso) return '';
     const [y, m, d] = iso.split('-');
@@ -1947,13 +1880,6 @@
           <p class="caption">${chronicLoadCaption(data.acwrChart)}</p>
         </div>
         <div class="card">
-          <h3 class="card-title">ACWR journalier — 7 jours glissants / 28 jours précédents</h3>
-          ${renderDailyAcwrWidget(data)}
-          <div class="chart-wrap"><canvas id="chart-daily-acwr"></canvas></div>
-          <p class="alert alert-info" id="daily-acwr-empty" style="display:none;">Pas assez d'historique : l'ACWR journalier nécessite 35 jours d'activités (7 + 28).</p>
-          ${data.meta.pastEnd ? '' : '<p class="caption chart-note">Pointillés : projection.</p>'}
-        </div>
-        <div class="card">
           <h3 class="card-title">TRIMP hebdomadaire</h3>
           <div class="chart-wrap"><canvas id="chart-trimp"></canvas></div>
           ${data.meta.pastEnd ? '' : '<p class="caption chart-note">Barres claires : TRIMP planifié estimé.</p>'}
@@ -2007,7 +1933,6 @@
     // téléphone, seuls les premiers sont calculés au chargement.
     if (full) {
       lazyRender('chart-acwr', () => renderAcwrChart(data));
-      lazyRender('chart-daily-acwr', () => renderDailyAcwrChart(data));
       lazyRender('chart-trimp', () => renderTrimpChart(data));
       lazyRender('chart-ef', () => renderEfficiencyChart(data));
     }
@@ -2028,17 +1953,7 @@
     render(boot.data, true);
     loadPaceZones(boot.data, currentParams(), requestSeq);
   } else {
-    renderSkeleton();
-    const seq = ++requestSeq;
-    const params = currentParams();
-    fetchData(params)
-      .then((d) => {
-        if (seq !== requestSeq) return; // filtre changé pendant le chargement : sa requête l'emporte
-        render(d, true);
-        loadPaceZones(d, params, seq);
-      })
-      .catch((e) => {
-        if (seq === requestSeq) els.content.innerHTML = `<div class="alert alert-error">${escapeHtml(e.message)}</div>`;
-      });
+    renderSkeleton(); // remplacé dès que les dernières données connues sont lues (quelques ms)
+    loadDashboard(currentParams(), ++requestSeq);
   }
 })();

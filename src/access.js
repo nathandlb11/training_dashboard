@@ -38,12 +38,13 @@ const MOVE = /^\/planning\/event\/[\w-]+\/update$/;
 const ACTIVITY = /^\/(?:planning\/activity\/([\w-]+)\/(?:intervals|notes)|map\/activity\/([\w-]+)\/route)$/;
 const READ = [
   /^\/dashboard-data$/,
-  /^\/dashboard\/(compare|export-csv)$/,
+  /^\/dashboard\/(compare|export-csv|race-prediction)$/,
   /^\/widget-data$/,
   /^\/athletes$/,
   /^\/planning\/(calendar|chronic|zone-history|export-csv)$/,
   ACTIVITY,
   /^\/athlete\/(settings|field-data)$/,
+  /^\/competition\/(data|trail-prediction)$/,
   /^\/map\/(activities|tracks|route-profile|route-sessions|routes)$/,
   /^\/map\/routes\/[a-f0-9-]+$/,
 ];

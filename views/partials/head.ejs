@@ -1,22 +1,22 @@
 <meta charset="UTF-8" />
 <script>
-  // Thème clair / sombre posé avant l'affichage (pas de flash) : choix mémorisé, sinon réglage du système.
+  // Thème clair / sombre posé avant l'affichage (pas de flash) : choix mémorisé, sinon sombre.
   (function () {
     var t = null;
     try { t = localStorage.getItem('theme'); } catch (e) {}
-    if (t !== 'light' && t !== 'dark') t = window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+    if (t !== 'light' && t !== 'dark') t = 'dark'; // sombre par défaut ; le mode clair reste au choix (bouton soleil)
     document.documentElement.setAttribute('data-theme', t);
   })();
 </script>
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-<title><%= typeof pageTitle !== 'undefined' ? pageTitle : 'Cap' %></title>
+<title><%= typeof pageTitle !== 'undefined' ? pageTitle : 'CAP' %></title>
 
 <!-- iOS : ajout à l'écran d'accueil (mode standalone, sans barre Safari) -->
 <meta name="apple-mobile-web-app-capable" content="yes" />
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-<meta name="apple-mobile-web-app-title" content="Cap" />
+<meta name="apple-mobile-web-app-title" content="CAP" />
 <meta name="mobile-web-app-capable" content="yes" />
-<meta name="theme-color" content="#09090b" />
+<meta name="theme-color" content="#000000" />
 <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
 <link rel="icon" type="image/png" sizes="32x32" href="/icons/icon-32.png" />
 <link rel="manifest" href="/manifest.json" />
@@ -24,10 +24,11 @@
 <link rel="preconnect" href="https://fonts.googleapis.com" />
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
 <!-- Police chargée sans bloquer l'affichage (repli sur la police système le temps qu'elle arrive) -->
-<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" media="print" onload="this.media='all'" />
-<noscript><link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" /></noscript>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Barlow:wght@400;500;600;700&family=Barlow+Condensed:wght@500;600;700&display=swap" rel="stylesheet" media="print" onload="this.media='all'" />
+<noscript><link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Barlow:wght@400;500;600;700&family=Barlow+Condensed:wght@500;600;700&display=swap" rel="stylesheet" /></noscript>
 <link rel="stylesheet" href="/css/style.css?v=<%= assetV %>" />
 <script defer src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
 <script defer src="https://cdn.jsdelivr.net/npm/chartjs-adapter-date-fns@3.0.0/dist/chartjs-adapter-date-fns.bundle.min.js"></script>
+<script defer src="/js/data-cache.js?v=<%= assetV %>"></script>
 <script defer src="/js/chart-theme.js?v=<%= assetV %>"></script>
 <script defer src="/js/quality-coherence.js?v=<%= assetV %>"></script>

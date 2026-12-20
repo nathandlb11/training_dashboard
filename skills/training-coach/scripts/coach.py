@@ -108,10 +108,31 @@ def main():
     records.add_argument("sport", choices=["Run", "Ride"])
     records.add_argument("periode", nargs="?", default="90d", choices=["42d", "90d", "180d", "1y"])
     commands.add_parser("bibliotheque")
+    commands.add_parser("prediction", help="course visée : forme, chrono prédit et détail du calcul")
+    trail = commands.add_parser("prediction-trail", help="chrono trail sur un parcours, calé sur les trails passés")
+    trail.add_argument("distance_km")
+    trail.add_argument("dplus", help="D+ en m")
+    trail.add_argument("nom", nargs="?", default="")
+    trail.add_argument("--inclure", default="", help="ids d'activité à ajouter, séparés par des virgules")
+    trail.add_argument("--exclure", default="", help="ids d'activité à retirer, séparés par des virgules")
+    commands.add_parser("courses", help="courses du calendrier (un an avant, un an après), avec leur event_id")
+    course = commands.add_parser("course", help="ajoute une course au calendrier ; aperçu seul sans --confirme")
+    course.add_argument("date", help="AAAA-MM-JJ (passée ou à venir)")
+    course.add_argument("nom")
+    course.add_argument("priorite", choices=["A", "B", "C"])
+    course.add_argument("type", choices=["route", "trail"])
+    course.add_argument("distance_km")
+    course.add_argument("--dplus", default=None, help="D+ en m")
+    course.add_argument("--confirme", action="store_true", help="l'utilisateur a validé cette course")
+    course.add_argument("--id", default=None, help="event_id d'une course existante : la modifie au lieu d'en ajouter une")
     commands.add_parser("proposer", help="contrôle des séances, sans rien écrire").add_argument("fichier", help="JSON, ou - pour l'entrée standard")
     add = commands.add_parser("ajouter", help="écrit les séances dans le calendrier")
     add.add_argument("fichier", help="JSON, ou - pour l'entrée standard")
     add.add_argument("--confirme", action="store_true", help="l'utilisateur a validé ces séances")
+    rename = commands.add_parser("renommer", help="renomme une séance à venir ; aperçu seul sans --confirme")
+    rename.add_argument("event_id")
+    rename.add_argument("nom")
+    rename.add_argument("--confirme", action="store_true", help="l'utilisateur a validé ce renommage")
     remove = commands.add_parser("supprimer", help="supprime des séances à venir ; aperçu seul sans --confirme")
     remove.add_argument("event_id", nargs="+")
     remove.add_argument("--confirme", action="store_true", help="l'utilisateur a validé ces suppressions")
@@ -123,6 +144,13 @@ def main():
         call(args.command, args.athlete, {"debut": args.debut, "fin": args.fin})
     elif args.command == "seance":
         call(f"seances/{urllib.parse.quote(args.activity_id, safe='')}", args.athlete)
+    elif args.command == "prediction":
+        call("prediction", args.athlete, {})
+    elif args.command == "prediction-trail":
+        call("prediction-trail", args.athlete, {"distance_km": args.distance_km, "dplus": args.dplus, "nom": args.nom, "inclure": args.inclure, "exclure": args.exclure})
+    elif args.command == "course":
+        call(f"course/{urllib.parse.quote(args.id, safe='')}" if args.id else "course", args.athlete, body={"date": args.date, "nom": args.nom, "priorite": args.priorite, "type": args.type,
+                                           "distance_km": args.distance_km, "dplus": args.dplus, "confirme": args.confirme})
     elif args.command == "records":
         call("records", args.athlete, {"sport": args.sport, "periode": args.periode})
     elif args.command == "proposer":
@@ -131,6 +159,8 @@ def main():
         if not args.confirme:
             stop("ajoute --confirme, seulement après l'accord de l'utilisateur sur ces séances.")
         call("calendrier", args.athlete, body={"seances": read_sessions(args.fichier), "confirme": True})
+    elif args.command == "renommer":
+        call("renommage", args.athlete, body={"renommages": [{"id": args.event_id, "nom": args.nom}], "confirme": args.confirme})
     elif args.command == "supprimer":
         call("suppression", args.athlete, body={"ids": args.event_id, "confirme": args.confirme})
     else:

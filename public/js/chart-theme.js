@@ -14,6 +14,18 @@
     'rgba(24,24,27,0.96)': 'rgba(255,255,255,0.97)',
     'rgba(255,255,255,0.1)': 'rgba(0,0,0,0.12)',
   };
+  // Palette CAP (style « wearable ») : les couleurs historiques des graphiques, écrites en dur dans
+  // dashboard.js / planning.js, sont remplacées à la création de chaque graphique.
+  const PALETTE = {
+    '#ff6b35': '#ff8a3d', // course à pied
+    '#4a90d9': '#7c6cff', '#60a5fa': '#7c6cff', '#1f77b4': '#7c6cff', // vélo
+    '#3b82f6': '#19b3ff', '#0ea5e9': '#19b3ff', // EF / zone 1-2, lignes principales
+    '#35c46f': '#1fe074', '#f5a623': '#ffd23f', '#eab308': '#ffd23f', '#f59e0b': '#ffb020',
+    '#ef5757': '#ff3b5c', '#ef4444': '#ff3b5c',
+    '#94a3b8': '#7f8c96',
+    'rgba(53,196,111,0.45)': 'rgba(31,224,116,0.45)', 'rgba(53,196,111,0.55)': 'rgba(31,224,116,0.55)',
+    'rgba(53,196,111,0.12)': 'rgba(31,224,116,0.10)', 'rgba(74,144,217,0.5)': 'rgba(124,108,255,0.5)',
+  };
   const LIGHT_TO_DARK = Object.fromEntries(Object.entries(DARK_TO_LIGHT).map(([k, v]) => [v, k]));
 
   const isLight = () => document.documentElement.getAttribute('data-theme') === 'light';
@@ -39,7 +51,8 @@
 
   if (!window.Chart) return;
   const d = Chart.defaults;
-  d.font.family = '"Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+  d.font.family = '"Barlow", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+  const DISPLAY_FONT = '"Barlow Condensed", "Inter", sans-serif';
   d.font.size = 12;
   d.color = '#8b8d98';
   d.borderColor = 'rgba(255,255,255,0.06)';
@@ -60,7 +73,7 @@
     cornerRadius: 8,
     boxPadding: 4,
     usePointStyle: true,
-    titleFont: { weight: '600' },
+    titleFont: { weight: '700', family: DISPLAY_FONT, size: 14 },
   });
   d.elements.bar.borderRadius = 3;
   d.elements.line.borderWidth = 2;
@@ -114,6 +127,12 @@
       const opts = chart.config.options || (chart.config.options = {});
       opts.plugins = opts.plugins || {};
       opts.plugins.legend = Object.assign({}, opts.plugins.legend, { display: false });
+      remap(chart.config.data, PALETTE);
+      remap(opts, PALETTE);
+      // Titres d'axes en capitales condensées, comme le reste de l'appli.
+      Object.values(opts.scales || {}).forEach((sc) => {
+        if (sc && sc.title) sc.title.font = Object.assign({ family: DISPLAY_FONT, weight: '600', size: 13 }, sc.title.font);
+      });
       if (isMobile()) compactForMobile(opts);
       if (isLight()) remap(chart.config.options, DARK_TO_LIGHT);
     },

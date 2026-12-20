@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <%- include('partials/head', { pageTitle: 'Compétition — CAP' }) %>
+</head>
+<body>
+  <%- include('partials/nav') %>
+
+  <main class="competition-page">
+    <% if (apiKeyMissing) { %>
+      <div class="alert alert-info" style="margin-top:20px;">
+        Renseigne <code>INTERVALS_API_KEY</code> dans le fichier <code>.env</code> à la racine du projet, puis redémarre le serveur.
+      </div>
+    <% } else { %>
+      <% if (error) { %><div class="alert alert-error" style="margin-top:12px;"><%= error %></div><% } %>
+      <div class="dash-header">
+        <div>
+          <h1>Compétition</h1>
+          <p class="page-subtitle">Course visée, forme le jour J et chronos prédits.</p>
+        </div>
+      </div>
+
+      <div id="raceGoal"><div class="card"><p class="caption" style="margin:0;">Chargement de la course visée…</p></div></div>
+
+      <div class="comp-stack">
+        <section class="card">
+          <div class="card-head comp-head">
+            <h3 class="card-title">Courses à venir</h3>
+            <% if (!readOnly) { %><button type="button" class="btn-ghost btn-sm" id="addRaceBtn">+ Ajouter une course</button><% } %>
+          </div>
+          <% if (!readOnly) { %>
+          <form id="addRaceForm" class="add-race" hidden>
+            <div class="field add-race-name"><label for="arNom">Nom</label><input id="arNom" name="nom" required maxlength="120" placeholder="Trail des Monts" /></div>
+            <div class="field"><label for="arDate">Date</label><input id="arDate" name="date" type="date" required /></div>
+            <div class="field"><label for="arPrio">Priorité</label><select id="arPrio" name="priorite"><option value="A">A (objectif)</option><option value="B" selected>B</option><option value="C">C</option></select></div>
+            <div class="field"><label for="arType">Type</label><select id="arType" name="type"><option value="route">Route</option><option value="trail">Trail</option></select></div>
+            <div class="field"><label for="arKm">Distance (km)</label><input id="arKm" name="distance_km" type="number" min="0.1" max="400" step="0.1" required inputmode="decimal" /></div>
+            <div class="field"><label for="arDplus">D+ (m)</label><input id="arDplus" name="dplus" type="number" min="0" max="30000" step="10" inputmode="numeric" /></div>
+            <div class="add-race-actions">
+              <button type="submit">Ajouter au calendrier</button>
+              <button type="button" class="btn-ghost" id="addRaceCancel">Annuler</button>
+            </div>
+            <p class="caption add-race-msg" id="addRaceMsg">La course est créée dans ton calendrier Intervals.icu. Une date passée sert à enregistrer une ancienne course pour la prédiction trail.</p>
+          </form>
+          <% } %>
+          <div id="upcomingRaces"><p class="caption" style="margin:0;">Chargement…</p></div>
+        </section>
+        <section class="card" id="trailCard">
+          <h3 class="card-title">Prédiction trail</h3>
+          <p class="caption" style="margin-top:0;">Charge le GPX du parcours : le chrono est calé sur les trails passés que tu coches plus bas, les plus récents et les plus proches en distance comptant le plus.</p>
+          <div class="toolbar trail-inputs">
+            <button type="button" id="trailImport">Charger un GPX</button>
+            <input type="file" id="trailFile" accept=".gpx,application/gpx+xml" hidden />
+            <div class="field"><label for="trailKm">Distance (km)</label><input type="number" id="trailKm" min="1" max="400" step="0.1" inputmode="decimal" /></div>
+            <div class="field"><label for="trailDplus">D+ (m)</label><input type="number" id="trailDplus" min="0" max="30000" step="10" inputmode="numeric" /></div>
+            <button type="button" class="btn-ghost" id="trailPredictBtn">Calculer</button>
+          </div>
+          <div id="trailRouteInfo" class="trail-route"></div>
+          <div id="trailResult"></div>
+          <div id="trailCandidates"><p class="caption">Chargement des trails passés…</p></div>
+        </section>
+      </div>
+
+      <script>
+        window.__COMPETITION_BOOTSTRAP__ = <%- JSON.stringify({ athleteId: String(athleteId).replace(/[^\w-]/g, ''), readOnly }) %>;
+      </script>
+      <script defer src="/vendor/athleteCalc.js?v=<%= assetV %>"></script>
+      <script defer src="/vendor/routeCalc.js?v=<%= assetV %>"></script>
+      <script defer src="/js/competition.js?v=<%= assetV %>"></script>
+    <% } %>
+  </main>
+</body>
+</html>

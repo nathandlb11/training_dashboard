@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="fr">
 <head>
-  <%- include('partials/head', { pageTitle: 'Dashboard — Cap' }) %>
+  <%- include('partials/head', { pageTitle: 'Dashboard — CAP' }) %>
 </head>
 <body>
   <%- include('partials/nav') %>
@@ -56,6 +56,7 @@
     window.__BOOTSTRAP__ = <%- JSON.stringify({ readOnly, params, data: bootstrapData, widgetToken: typeof widgetToken !== 'undefined' ? widgetToken : '' }) %>;
   </script>
   <script defer src="/vendor/format.js?v=<%= assetV %>"></script>
+  <script defer src="/vendor/athleteCalc.js?v=<%= assetV %>"></script>
   <script defer src="/js/dashboard.js?v=<%= assetV %>"></script>
 </body>
 </html>

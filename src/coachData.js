@@ -135,6 +135,7 @@ async function calendarMarkers(apiKey, athleteId, start, end) {
     .sort((a, b) => compareIso(a.date, b.date));
   return {
     courses: rows.filter((e) => e.category.startsWith('RACE_')).map((e) => compact({
+      event_id: e.id,
       date: e.date,
       nom: e.name,
       priorite: e.category.slice(-1),
@@ -169,6 +170,36 @@ function settingsSummary(s) {
   return compact({ poids_kg: s.weight, fc_repos: s.restingHr, course: sport(s.run), velo: sport(s.ride) });
 }
 
+/** VFC et FC de repos du jour avec leur zone (norme personnelle des 60 jours précédents). */
+function wellnessToday(l) {
+  if (!l) return {};
+  const one = (m, unit) => (m ? compact({
+    date: m.date,
+    valeur: round(m.value),
+    unite: unit,
+    norme_60j: m.baseline ? `${round(m.baseline.mean)} ± ${round(m.baseline.sd, 1)}` : null,
+    zone: m.zone ? `${m.zone.label} (${m.zone.hint})` : null,
+  }) : null);
+  return compact({
+    vfc_du_jour: one(l.hrv, 'ms'),
+    fc_repos_du_jour: one(l.rhr, 'bpm'),
+    zones_bien_etre: 'VFC : écart à la norme 60 j en écarts-types (< −1,5 très basse, −1,5 à −0,5 basse, −0,5 à +1,5 normale, > +1,5 haute). FC repos : écart en bpm (≤ +2,5 normale, jusqu\'à +5 élevée, au-delà très élevée).',
+  });
+}
+
+/** Forme du jour (fourchette RPE / allures) avec sa zone Intervals.icu. */
+function formToday(fs) {
+  const f = fs && fs.today;
+  if (!f) return null;
+  return compact({
+    fourchette_pct: `${f.min} à ${f.max}`,
+    rpe_pct: f.rpe,
+    allures_pct: f.allures,
+    zone: f.zone ? `${f.zone.label} (${f.zone.hint})` : null,
+    zones: '> +20 % trop frais, +5 à +20 % frais, −10 à +5 % zone grise, −30 à −10 % optimal, < −30 % surcharge (Intervals.icu).',
+  });
+}
+
 /** État actuel, sans nom ni identité. */
 async function buildSnapshot(apiKey, athleteId) {
   const today = todayIso();
@@ -193,8 +224,10 @@ async function buildSnapshot(apiKey, athleteId) {
       date: w.dates[last],
       hrv_moy_7j: round(w.hrvRoll7[last]),
       fc_repos_moy_7j: round(w.rhrRoll7[last]),
+      ...wellnessToday(w.latest),
       tendance: w.trend && w.trend.message,
     }) : null,
+    forme_du_jour: formToday(data.formSummary),
     semaines: weeklyRows(data).filter((r) => r.semaine >= from),
   };
 }
@@ -401,6 +434,41 @@ async function deleteSessions(apiKey, athleteId, { ids, confirme }) {
   return { supprimees: deleted.join(' ; ') };
 }
 
+/**
+ * Renomme des séances à venir (ex. séances tests en « AS42 — … », reconnues par la prédiction de chrono).
+ * Sans `confirme: true`, simple aperçu.
+ */
+async function renameSessions(apiKey, athleteId, { renommages, confirme }) {
+  if (!Array.isArray(renommages) || !renommages.length) throw new Error('Aucun renommage demandé.');
+  if (renommages.length > MAX_DELETIONS) throw new Error(`${MAX_DELETIONS} renommages au maximum à la fois.`);
+  const today = todayIso();
+  const calendar = await getPlannedCalendar(apiKey, athleteId, today, addDaysIso(today, 400));
+  const upcoming = new Map(calendar.filter((e) => ['today', 'upcoming'].includes(e.status)).map((e) => [String(e.id), e]));
+  const targets = renommages.map((r) => {
+    const e = upcoming.get(String(r.id));
+    const nom = String(r.nom || '').trim();
+    if (!e) throw new Error(`Aucune séance à venir ne porte l'identifiant ${r.id} : rien n'a été renommé.`);
+    if (!nom || nom.length > 120) throw new Error(`Nouveau nom invalide pour la séance ${r.id}.`);
+    return { e, nom };
+  });
+  if (confirme !== true) {
+    return {
+      a_renommer: targets.map(({ e, nom }) => ({ event_id: e.id, date: e.date, nom_actuel: e.name, nouveau_nom: nom })),
+      statut: "Rien n'est renommé : accord de l'utilisateur nécessaire.",
+    };
+  }
+  const done = [];
+  for (const { e, nom } of targets) {
+    try {
+      await updateCalendarEvent(apiKey, athleteId, e.id, { name: nom });
+    } catch (err) {
+      throw new Error(`Renommage interrompu à « ${e.date} ${e.name} » : ${err.message}. Déjà renommé : ${done.join(' ; ') || 'rien'}.`);
+    }
+    done.push(`${e.date} « ${e.name} » → « ${nom} »`);
+  }
+  return { renommees: done.join(' ; ') };
+}
+
 const HANDLERS = {
   async periode(apiKey, athleteId, input) {
     period(input, MAX_ANALYSIS_DAYS);
@@ -504,4 +572,4 @@ const HANDLERS = {
   },
 };
 
-module.exports = { PERIODS, buildSnapshot, proposeSessions, addSessions, deleteSessions, toText, ...HANDLERS };
+module.exports = { PERIODS, buildSnapshot, proposeSessions, addSessions, deleteSessions, renameSessions, toText, ...HANDLERS };

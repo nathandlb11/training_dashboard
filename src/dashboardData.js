@@ -16,6 +16,7 @@ const { fmtTime, parseDescriptionSteps } = require('./format');
 const sessionLoad = require('./sessionLoad.json');
 const zoneCache = require('./zoneCache');
 const Calc = require('./athleteCalc');
+const { buildFormSummary, pickRaceGoal, distanceFromName } = require('./racePrediction');
 
 const NUM = (v, def = 0) => {
   const n = Number(v);
@@ -125,7 +126,14 @@ function buildForecast(rawFutureEvents) {
       r.sport_key = normalizeSportKey(r.type);
       if (!seenDates.has(r.date)) {
         seenDates.add(r.date);
-        raceEvents.push({ date: r.date, name: r.name || '' });
+        raceEvents.push({
+          date: r.date,
+          name: r.name || '',
+          category: r.category,
+          type: r.type || '',
+          distanceM: NUM(r.distance, 0) || distanceFromName(r.name) || null,
+          movingTime: r.moving_time || null,
+        });
       }
       // Accumuler le nom de la course par semaine pour le tooltip
       const names = planRaceWeekly.get(r.week) || [];
@@ -1594,7 +1602,53 @@ async function buildWellnessChart(apiKey, athleteId, historyStart, historyEnd, p
     rhr: display.map((r) => r.rhr),
     rhrRoll7: display.map((r) => r.rhrRoll7),
     trend,
+    latest: latestWellness(rows, hrvRoll7, rhrRoll7, historyEnd && compareIso(historyEnd, todayIso()) < 0 ? historyEnd : todayIso()),
   };
+}
+
+/**
+ * Zones VFC (HRV) et FC de repos du jour, par rapport à la norme personnelle des 60 jours précédents
+ * (moyenne et écart-type) :
+ *  - VFC : écart en écarts-types (z) ; < −1,5 très basse, −1,5 à −0,5 basse, −0,5 à +1,5 normale, > +1,5 haute ;
+ *  - FC de repos : écart en bpm ; ≤ +2 normale, +3 à +5 élevée, > +5 très élevée.
+ */
+const WELLNESS_BASELINE_DAYS = 60;
+const WELLNESS_ZONE_COLORS = { normale: '#22c55e', haute: '#19b3ff', basse: '#f5a524', elevee: '#f5a524', 'tres-basse': '#ef4444', 'tres-elevee': '#ef4444' };
+const wellnessZoneOf = (key, label, hint) => ({ key, label, color: WELLNESS_ZONE_COLORS[key], hint });
+function hrvZone(value, base) {
+  if (!base || !(base.sd > 0)) return null;
+  const z = (value - base.mean) / base.sd;
+  if (z < -1.5) return { ...wellnessZoneOf('tres-basse', 'Très basse', 'récupération insuffisante'), z: Math.round(z * 10) / 10 };
+  if (z < -0.5) return { ...wellnessZoneOf('basse', 'Basse', 'récupération incomplète'), z: Math.round(z * 10) / 10 };
+  if (z <= 1.5) return { ...wellnessZoneOf('normale', 'Normale', 'bien récupéré'), z: Math.round(z * 10) / 10 };
+  return { ...wellnessZoneOf('haute', 'Haute', 'inhabituellement haute'), z: Math.round(z * 10) / 10 };
+}
+function rhrZone(value, base) {
+  if (!base) return null;
+  const d = value - base.mean;
+  if (d > 5) return { ...wellnessZoneOf('tres-elevee', 'Très élevée', 'fatigue, maladie ou stress'), ecartBpm: Math.round(d) };
+  if (d > 2.5) return { ...wellnessZoneOf('elevee', 'Élevée', 'récupération incomplète'), ecartBpm: Math.round(d) };
+  return { ...wellnessZoneOf('normale', 'Normale', 'bien récupéré'), ecartBpm: Math.round(d) };
+}
+
+/** Dernière VFC et FC de repos connues (au plus tard à `upTo`), moyenne 7 j, norme 60 j et zone. */
+function latestWellness(rows, hrvRoll7, rhrRoll7, upTo) {
+  const pick = (key, roll, zoneFn) => {
+    for (let i = rows.length - 1; i >= 0; i--) {
+      if (compareIso(rows[i].date, upTo) > 0 || rows[i][key] == null) continue;
+      const from = addDaysIso(rows[i].date, -WELLNESS_BASELINE_DAYS);
+      const hist = rows.filter((r) => r[key] != null && compareIso(r.date, from) >= 0 && compareIso(r.date, rows[i].date) < 0).map((r) => r[key]);
+      let base = null;
+      if (hist.length >= 7) {
+        const m = hist.reduce((a, b) => a + b, 0) / hist.length;
+        const sd = Math.sqrt(hist.reduce((a, b) => a + (b - m) ** 2, 0) / (hist.length - 1));
+        base = { mean: Math.round(m * 10) / 10, sd: Math.round(sd * 10) / 10, days: hist.length };
+      }
+      return { value: rows[i][key], avg7: roll[i], date: rows[i].date, baseline: base, zone: zoneFn(rows[i][key], base) };
+    }
+    return null;
+  };
+  return { hrv: pick('hrv', hrvRoll7, hrvZone), rhr: pick('rhr', rhrRoll7, rhrZone) };
 }
 
 async function buildDashboardData({
@@ -1782,6 +1836,33 @@ async function buildDashboardData({
   // ACWR journalier : historique complet (pas borné à pEnd) pour que "aujourd'hui" soit toujours
   // calculé, même si la dernière activité loggée est ancienne.
   const dailyAcwrChart = buildDailyAcwr(df, futureDaily, today, pStart);
+  // Forme (fitness − fatigue) en fourchette, méthodes RPE et charge Intervals.icu : aujourd'hui, J+7,
+  // pic sur 28 jours et le matin de la course visée.
+  const goalRace = pastEnd ? null : pickRaceGoal(forecast.raceEvents, today);
+  const formSummary = pastEnd ? null : buildFormSummary(df, futureRaw, today, goalRace && goalRace.date);
+  const raceGoal = goalRace ? { ...goalRace, form: formSummary } : null;
+
+  // KPI du jour : ACWR et forme du jour, heures d'entraînement (tous sports) et km / D+ à pied sur
+  // les 7 derniers jours (aujourd'hui compris), comparés aux 7 jours d'avant.
+  const sumWindow = (rows, from, to, fn) =>
+    rows.filter((a) => a.date && compareIso(a.date, from) >= 0 && compareIso(a.date, to) <= 0).reduce((acc, a) => acc + fn(a), 0);
+  const w7Start = addDaysIso(today, -6);
+  const p7End = addDaysIso(today, -7);
+  const p7Start = addDaysIso(today, -13);
+  const window7 = (from, to) => ({
+    hours: sumWindow(df, from, to, (a) => NUM(a.moving_time, 0)) / 3600,
+    runKm: sumWindow(runRows, from, to, (a) => NUM(a.distance, 0)) / 1000,
+    runDplus: sumWindow(runRows, from, to, (a) => NUM(a.total_elevation_gain, 0)),
+  });
+  const todayKpis = {
+    date: today,
+    acwr: dailyAcwrChart.today ? dailyAcwrChart.today.acwr : null,
+    acute: dailyAcwrChart.today ? dailyAcwrChart.today.acute : null,
+    chronic: dailyAcwrChart.today ? dailyAcwrChart.today.chronic : null,
+    form: formSummary ? formSummary.today : null,
+    last7: window7(w7Start, today),
+    prev7: window7(p7Start, p7End),
+  };
 
   const acwrChart = {
     weeks: metricsDisplay.map((m) => m.week),
@@ -1823,6 +1904,7 @@ async function buildDashboardData({
     // Défensif : ces métriques ne doivent jamais faire échouer tout le dashboard (ex: compte sans
     // accès au profil / au bien-être, ou API momentanément indisponible).
   }
+  todayKpis.wellness = wellnessChart.latest || null;
   const plannedCtx = { futureRaw: upcomingRaw, today, realActivityDates };
   const hrZoneChart = buildHrZoneChart(f, canonicalWeeks, plannedCtx, athleteProfile);
   const powerZoneChart = buildPowerZoneChart(f, canonicalWeeks, athleteProfile, plannedCtx);
@@ -1839,6 +1921,7 @@ async function buildDashboardData({
     empty: false,
     meta: { minDate, maxDate, allTypes, selectedTypes, periodStart: pStart, periodEnd: pEnd, pastEnd },
     kpis,
+    todayKpis,
     dailyAcwrChart,
     capChart,
     bikeChart,
@@ -1851,10 +1934,15 @@ async function buildDashboardData({
     efficiencyChart,
     wellnessChart,
     currentWeekSessions,
+    raceGoal,
+    formSummary,
     forecastError,
   };
 }
 
+// ------------------------------------------------------------
+// Objectif course : prochaine course planifiée, compte à rebours et forme estimée le jour J
+// ------------------------------------------------------------
 // ------------------------------------------------------------
 // Comparateur de périodes : totaux par sport (km, D+, kJ, temps) et minutes par palier (zones FC,
 // zones de travail : allure CAP / puissance vélo), pour 2 périodes libres.
@@ -1955,6 +2043,8 @@ module.exports = {
   buildWeekWidgetData,
   classifyPlannedSessions,
   buildRealizedZoneHistory,
+  pickRaceGoal,
+  distanceFromName,
   realizedActivityZones,
   // Interprétation des étapes d'une séance (générateur de parcours, routeProfile.js)
   sportSettingsFor,

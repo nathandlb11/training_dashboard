@@ -26,6 +26,23 @@
     return 0.8 + 0.1894393 * Math.exp(-0.012778 * tMin) + 0.2989558 * Math.exp(-0.1932605 * tMin);
   }
 
+  /** Distances de course usuelles, pour les chronos prédits. */
+  const STANDARD_RACES = [
+    { label: '5 km', distanceM: 5000 },
+    { label: '10 km', distanceM: 10000 },
+    { label: 'Semi', distanceM: 21097.5 },
+    { label: 'Marathon', distanceM: 42195 },
+  ];
+
+  /** Chronos prédits (s) sur les distances usuelles, ou sur `distances` (m), pour un VDOT donné. */
+  function predictRaces(vdot, distances = STANDARD_RACES) {
+    if (!(vdot > 0)) return [];
+    return distances.map((r) => {
+      const timeS = predictTimeS(vdot, r.distanceM);
+      return { ...r, timeS, paceS: timeS ? timeS / (r.distanceM / 1000) : null };
+    }).filter((r) => r.timeS);
+  }
+
   /** VDOT d'une performance (distance en m, temps en s). Formule valable de ~3,5 min à ~4 h. */
   function vdotFromPerformance(distanceM, timeS) {
     if (!(distanceM > 0) || !(timeS > 0)) return null;
@@ -254,6 +271,8 @@
     thresholdSpeedFromVdot,
     vmaFromVdot,
     predictTimeS,
+    predictRaces,
+    STANDARD_RACES,
     BAKKEN_BANDS,
     bakkenRepPaces,
     PACE_ZONE_PRESETS,

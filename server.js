@@ -11,6 +11,7 @@ const compression = require('compression');
 const dashboardRoutes = require('./routes/dashboard');
 const planningRoutes = require('./routes/planning');
 const athleteRoutes = require('./routes/athlete');
+const competitionRoutes = require('./routes/competition');
 const mapRoutes = require('./routes/map');
 const coachApiRoutes = require('./routes/coachApi');
 const { accounts, sessionFor, accountOf, athleteGuard } = require('./src/access');
@@ -170,6 +171,7 @@ app.get('/', requireDashboardAuth, (req, res) => res.redirect('/planning'));
 app.get('/dashboard', requireDashboardAuth);
 app.get('/planning', requireDashboardAuth);
 app.get('/athlete', requireDashboardAuth);
+app.get('/competition', requireDashboardAuth);
 app.get('/map', requireDashboardAuth);
 
 // API pour Claude : contrôlée par son propre jeton, jamais par la session.
@@ -186,6 +188,7 @@ app.use('/api', (req, res, next) => {
 app.use(dashboardRoutes);
 app.use(planningRoutes);
 app.use(athleteRoutes);
+app.use(competitionRoutes);
 app.use(mapRoutes);
 
 app.use((req, res) => {
@@ -203,7 +206,7 @@ app.use((err, req, res, next) => {
 if (!process.env.VERCEL) {
   const PORT = process.env.PORT || 3000;
   app.listen(PORT, () => {
-    console.log(`Cap — http://localhost:${PORT}`);
+    console.log(`CAP — http://localhost:${PORT}`);
   });
 }
 
