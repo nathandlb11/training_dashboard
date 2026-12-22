@@ -24,6 +24,7 @@
         <div>
           <h2 class="athlete-title">Carte</h2>
           <p class="caption" id="mapStats" style="margin:2px 0 0;" aria-live="polite">Chargement des sorties…</p>
+          <p class="caption wide-only">Clique sur une trace pour voir les sorties.</p>
         </div>
         <div class="athlete-inline">
           <button type="button" class="btn-ghost btn-sm" id="fitMain">Zone principale</button>
@@ -77,7 +78,7 @@
         <span class="caption">1 passage → nombreux passages. Clique sur une trace pour voir les sorties.</span>
       </div>
 
-      <!-- Téléphone : cette section devient le panneau du bas (map-sheet.js), une vue à la fois -->
+      <!-- Panneau posé sur la carte (map-sheet.js), une vue à la fois : en bas sur téléphone, à gauche sur grand écran -->
       <section class="card route-section" id="mapSheet" data-view="home">
         <div class="sheet-head sheet-only" id="sheetHead">
           <button type="button" class="sheet-grip" id="sheetGrip" aria-label="Agrandir ou réduire le panneau"></button>
@@ -85,9 +86,9 @@
             <div><h3>Parcours</h3><p class="caption" id="sheetStats"></p></div>
             <button type="button" class="btn-ghost" id="sheetLibrary"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3h12v18l-6-4-6 4z"/></svg>Bibliothèque</button>
           </div>
-          <div class="sheet-title" data-in="create"><h3>Créer un parcours</h3><button type="button" class="btn-ghost" data-close>Fermer</button></div>
-          <div class="sheet-title" data-in="library"><h3>Bibliothèque</h3><button type="button" class="btn-ghost" data-close>Fermer</button></div>
-          <div class="sheet-title" data-in="route"><div><h3 id="sheetRouteName"></h3><p class="caption" id="sheetRouteSub"></p></div></div>
+          <div class="sheet-title" data-in="create"><h3>Créer un parcours</h3><button type="button" class="btn-ghost" data-close>Fermer</button><button type="button" class="btn-ghost wide-only" id="sheetLibraryWide">Bibliothèque</button></div>
+          <div class="sheet-title" data-in="library"><h3>Bibliothèque</h3><button type="button" class="btn-ghost sheet-back" data-close>Fermer</button></div>
+          <div class="sheet-title" data-in="route"><div><h3 id="sheetRouteName"></h3><p class="caption" id="sheetRouteSub"></p></div><button type="button" class="btn-ghost sheet-back wide-only" data-close>Retour</button></div>
           <div class="sheet-title" data-in="pick"><p id="sheetPick" aria-live="polite"></p><button type="button" id="sheetPickEnd">Terminer</button></div>
         </div>
         <div class="sheet-home sheet-only" data-in="home">
@@ -144,13 +145,13 @@
             <div class="field"><label for="routeAscent">D+ (m)</label>
               <input type="number" id="routeAscent" min="0" max="8000" step="50" placeholder="libre" />
               <span class="field-hint">Vide : peu importe</span></div>
-            <div class="field" data-free data-sport="ride"><label for="routePower">Puissance moy. (W)</label>
+            <div class="field" data-more data-free data-sport="ride"><label for="routePower">Puissance moy. (W)</label>
               <input type="number" id="routePower" min="50" max="500" step="5" placeholder="ex. 170" />
               <span class="field-hint" id="routePowerHint">Sert à estimer la durée</span></div>
-            <div class="field" data-free data-sport="foot" style="display:none;"><label for="routeZone">Zone de travail</label>
+            <div class="field" data-more data-free data-sport="foot" style="display:none;"><label for="routeZone">Zone de travail</label>
               <select id="routeZone"></select>
               <span class="field-hint" id="routeZoneHint">Sert à estimer la durée</span></div>
-            <div class="field" data-sport="ride"><label for="routeBike">Type de routes</label>
+            <div class="field" data-more data-sport="ride"><label for="routeBike">Type de routes</label>
               <select id="routeBike">
                 <option value="lowtraffic">Route, peu de trafic</option>
                 <option value="road">Route, plus direct</option>
@@ -167,6 +168,7 @@
               </select></div>
           </div>
 
+          <button type="button" class="link-btn route-more wide-only" id="routeMore" aria-expanded="false">Plus de réglages</button>
           <div class="route-actions">
             <div class="segmented" id="routeMode" role="group" aria-label="Routes connues ou nouvelles">
               <button type="button" data-value="known" aria-pressed="false">Routes connues</button>

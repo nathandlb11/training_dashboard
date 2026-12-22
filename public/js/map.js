@@ -273,7 +273,14 @@
       b[3] = Math.max(b[3], t.box[3]);
     }
     if (b[0] === Infinity) return;
-    map.fitBounds([unproject(b[0], b[1]), unproject(b[2], b[3])], { padding: [20, 20], maxZoom: 15, animate: false });
+    map.fitBounds([unproject(b[0], b[1]), unproject(b[2], b[3])], { ...framePadding([20, 20]), maxZoom: 15, animate: false });
+  }
+
+  /** Marges de cadrage : sur grand écran, le panneau et les boutons posés sur la carte ne cachent pas la zone cadrée. */
+  function framePadding([x, y], top = y) {
+    return window.matchMedia('(min-width: 1000px)').matches
+      ? { paddingTopLeft: [412 + x, 64 + y], paddingBottomRight: [64 + x, 64 + y] }
+      : { paddingTopLeft: [x, top], paddingBottomRight: [x, y] };
   }
 
   /** Sorties dont le centre tombe dans la zone (~30 km) la plus fréquentée. */
@@ -366,7 +373,7 @@
       return `<li><strong>${escHtml(a.name || SPORT_LABEL[a.sport])}</strong><br>${SPORT_LABEL[a.sport]} · ${date} · ${a.km.toLocaleString('fr-FR')} km</li>`;
     });
     const title = near.length > 1 ? `${near.length} sorties passent ici${near.length > 6 ? ' (6 dernières)' : ''}` : '1 sortie passe ici';
-    L.popup({ maxWidth: 280 }).setLatLng(e.latlng).setContent(`<p class="map-popup-title">${title}</p><ul class="map-popup">${rows.join('')}</ul>`).openOn(map);
+    L.popup({ maxWidth: 280, autoPanPaddingTopLeft: window.matchMedia('(min-width: 1000px)').matches ? [420, 70] : [5, 5] }).setLatLng(e.latlng).setContent(`<p class="map-popup-title">${title}</p><ul class="map-popup">${rows.join('')}</ul>`).openOn(map);
   });
 
   // ── Chargement ───────────────────────────────────────────────
@@ -434,6 +441,7 @@
     athleteId,
     getJson,
     picking: false,
+    framePadding,
     activities: () => activities,
     toLngLat: (x, y) => unproject(x, y).reverse(),
     ready: init(), // résolu quand toutes les traces sont chargées

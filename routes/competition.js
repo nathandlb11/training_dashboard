@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * Onglet « Compétition » : course visée (forme le jour J, chrono prédit et détail du calcul), courses
+ * Onglet « Compétition » : course visée (ACWR prévu le jour J, chrono prédit et détail du calcul), courses
  * à venir et prédiction de chrono en trail à partir d'un GPX.
  */
 const express = require('express');
@@ -9,6 +9,7 @@ const { getAthleteOptions } = require('../src/athletes');
 const { resolveAthleteId } = require('../src/athleteSelection');
 const { todayIso } = require('../src/dateUtils');
 const { racePredictionReport } = require('../src/racePrediction');
+const { buildRaceAcwr } = require('../src/dashboardData');
 const { trailPredictionReport } = require('../src/trailPrediction');
 const { addRace, updateRace, listRaces } = require('../src/raceEvents');
 const { addDaysIso } = require('../src/dateUtils');
@@ -31,7 +32,7 @@ router.get('/competition', async (req, res) => {
   res.render('competition', { apiKeyMissing: false, athletes, athleteId, error });
 });
 
-// Course visée, forme (avec zones Intervals.icu), chrono prédit, détail du calcul et courses à venir.
+// Course visée, ACWR prévu le matin de la course, chrono prédit, détail du calcul et courses à venir.
 router.get('/api/competition/data', async (req, res) => {
   const apiKey = getApiKey();
   if (!apiKey) return res.status(400).json({ error: 'Clé API Intervals.icu manquante.' });
@@ -42,10 +43,13 @@ router.get('/api/competition/data', async (req, res) => {
       racePredictionReport(apiKey, athleteId, today),
       listRaces(apiKey, athleteId, today, addDaysIso(today, 365)),
     ]);
+    // L'ACWR ne doit jamais empêcher d'afficher la course et son chrono.
+    const acwr = r.goal ? await buildRaceAcwr(apiKey, athleteId, today, r.goal.date).catch(() => null) : null;
     const days = (d) => Math.round((Date.parse(`${d}T00:00:00Z`) - Date.parse(`${today}T00:00:00Z`)) / 86400000);
     res.json({
       goal: r.goal,
-      form: r.form || null,
+      acwr,
+      fitnessGain: (r.form && r.form.fitnessGain) || null,
       trail: r.trail || false,
       prediction: r.prediction || null,
       steps: r.steps || [],

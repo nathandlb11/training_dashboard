@@ -1,6 +1,6 @@
 /**
- * Onglet « Compétition » : course visée (forme le jour J par zones Intervals.icu, chrono prédit et
- * détail du calcul), courses à venir, et prédiction de chrono en trail à partir d'un GPX.
+ * Onglet « Compétition » : course visée (chrono prédit, ACWR prévu le jour J), courses à venir, et une
+ * page par trail (chrono calé sur les trails passés, GPX du parcours).
  */
 (function () {
   'use strict';
@@ -15,10 +15,11 @@
   const fmtHms = (s) => (window.AthleteCalc ? AthleteCalc.fmtHms(s) : `${Math.round(s / 60)} min`);
   const fmtPace = (s) => (window.AthleteCalc ? AthleteCalc.fmtPace(s) : '');
   const fmtKm = (m) => `${(Math.round(m / 100) / 10).toLocaleString('fr-FR')} km`;
-  const fmtSigned = (v) => (v == null ? '–' : `${v > 0 ? '+' : ''}${v}`);
-  const fmtFormRange = (r) => (!r ? '–' : r.min === r.max ? `${fmtSigned(r.min)} %` : `${fmtSigned(r.min)} à ${fmtSigned(r.max)} %`);
   const dateFr = (iso, opts = { weekday: 'long', day: 'numeric', month: 'long' }) => new Date(`${iso}T00:00:00`).toLocaleDateString('fr-FR', opts);
-  const zoneStyle = (z) => (z ? ` style="color:${z.color}"` : '');
+  const shortDate = (iso) => dateFr(iso, { day: 'numeric', month: 'short', year: 'numeric' });
+  const priorityOf = (r) => r.priority || String(r.category || '').replace('RACE_', '');
+  const countdown = (days) => (days === 0 ? "aujourd'hui" : days === 1 ? 'demain' : `J-${days}`);
+  const dplusText = (m) => `${Math.round(m).toLocaleString('fr-FR')} m D+`;
 
   async function getJson(url) {
     const res = await fetch(url, { headers: { Accept: 'application/json' } });
@@ -27,13 +28,22 @@
     return body;
   }
 
-  // ── Course visée ────────────────────────────────────────────────────────────
-  function stat(label, value, sub, { style = '', title = '', wide = false } = {}) {
-    return `<div class="race-stat${wide ? ' race-stat-wide' : ''}"${title ? ` title="${escapeHtml(title)}"` : ''}>
-      <span class="race-stat-label">${label}</span>
-      <strong class="race-stat-value"${style}>${value}</strong><span class="caption">${sub}</span></div>`;
+  // ── Chrono prédit : valeur, allure et fourchette ────────────────────────────
+  /** `source` : sur quoi repose la prédiction (« 25 séances, 5 tests AS »). */
+  function chronoHtml(p, source, steps, distanceM) {
+    const pace = p.paceMid || (distanceM ? p.mid / (distanceM / 1000) : null);
+    const span = p.slow - p.fast;
+    // La fourchette occupe le milieu de la barre, le repère est le chrono le plus probable.
+    const at = span > 0 ? 18 + ((p.mid - p.fast) / span) * 64 : 50;
+    return `
+      <div class="chrono"><strong>${fmtHms(p.mid)}</strong>${pace ? `<span>${fmtPace(pace)}/km</span>` : ''}</div>
+      <div class="chrono-range" role="img" aria-label="Entre ${fmtHms(p.fast)} et ${fmtHms(p.slow)}"><div><i></i><b style="left:${at.toFixed(1)}%"></b></div><span style="left:18%">${fmtHms(p.fast)}</span><span style="left:82%">${fmtHms(p.slow)}</span></div>
+      <details class="race-steps"><summary><span>Confiance ${p.confidence} · ${source}</span><b>Calcul</b></summary><ul>${(steps || []).map((x) => `<li>${escapeHtml(x)}</li>`).join('')}</ul></details>`;
   }
+  const trailSource = (p) => (p.races ? `${p.races} trail${p.races > 1 ? 's' : ''} passé${p.races > 1 ? 's' : ''}` : 'allure seuil seulement');
+  const trailQs = (distanceM, dplusM, name) => new URLSearchParams({ athleteId, distanceM: Math.round(distanceM), dplusM: Math.round(dplusM || 0), name: name || '', ...selectionQs() });
 
+  // ── Course visée ────────────────────────────────────────────────────────────
   function renderGoal(d) {
     const node = $('raceGoal');
     const g = d.goal;
@@ -41,63 +51,90 @@
       node.innerHTML = '<div class="card"><p class="caption" style="margin:0;">Aucune course (RACE A, B ou C) planifiée sur Intervals.icu dans les 12 prochains mois.</p></div>';
       return;
     }
-    const days = g.daysToGo;
-    const when = days === 0 ? "Aujourd'hui" : days === 1 ? 'Demain' : `J-${days}`;
-    const f = d.form || {};
-    const detail = (r) => (r ? `RPE ${fmtSigned(r.rpe)} % · allures ${fmtSigned(r.allures)} %` : '');
-    const z = f.race && f.race.zone;
     const p = d.prediction;
+    const race = (d.upcoming || []).find((r) => r.date === g.date && r.name === g.name);
     let chrono;
-    if (d.trail) {
-      chrono = stat('Chrono prédit', 'Trail', 'Charge le GPX du parcours ci-dessous.', { wide: true });
-    } else if (p) {
-      chrono = stat('Chrono prédit', `${fmtHms(p.fast)} – ${fmtHms(p.slow)}`,
-        `≈ ${fmtHms(p.mid)} · ${fmtPace(p.paceMid)}/km · confiance ${p.confidence} (${p.sessions} séances, ${p.tests} test${p.tests > 1 ? 's' : ''} AS)`, { wide: true });
-    } else {
-      chrono = stat('Chrono prédit', '–', 'Pas assez de données.', { wide: true });
-    }
+    if (d.trail) chrono = `<div id="goalChrono"><p class="caption">${race && race.distanceM ? 'Calcul du chrono…' : 'Ouvre la course pour ajouter son GPX.'}</p></div>`;
+    else if (p) chrono = chronoHtml(p, `${p.sessions} séance${p.sessions > 1 ? 's' : ''}, ${p.tests} test${p.tests > 1 ? 's' : ''} AS`, d.steps);
+    else chrono = '<p class="caption">Pas assez de données pour prédire un chrono.</p>';
     node.innerHTML = `
-      <section class="race-goal card">
+      <section class="race-goal card${d.trail ? ' is-trail' : ''}">
         <div class="race-head">
           <div>
             <span class="race-tag">${RACE_LABEL[g.category] || 'Course'}</span>
             <h2 class="race-name">${escapeHtml(g.name || 'Course')}</h2>
-            <span class="caption">${dateFr(g.date)}${g.distanceM ? ` · ${fmtKm(g.distanceM)}` : ''}</span>
+            <span class="caption">${dateFr(g.date)}${g.distanceM ? ` · ${fmtKm(g.distanceM)}` : ''}${race && race.dplusM ? ` · ${dplusText(race.dplusM)}` : ''}</span>
           </div>
-          <div class="race-countdown"><strong>${when}</strong>${days > 1 ? '<span>jours</span>' : ''}</div>
+          <strong class="race-countdown">${countdown(g.daysToGo)}</strong>
         </div>
-        <div class="race-stats">
-          ${stat('Forme le jour J', fmtFormRange(f.race), z ? `<b${zoneStyle(z)}>${z.label}</b> · visé : Frais (+5 à +20 %)` : "Pas assez d'historique.", { style: zoneStyle(z), title: detail(f.race) })}
-          ${stat("Fitness d'ici la course", fmtFormRange(f.fitnessGain), 'avec le plan actuel', { title: detail(f.fitnessGain) })}
-          ${chrono}
-        </div>
-        ${d.steps && d.steps.length && !d.trail ? `<details class="race-steps"><summary>Détail du calcul</summary><ul>${d.steps.map((x) => `<li>${escapeHtml(x)}</li>`).join('')}</ul></details>` : ''}
-        <p class="caption race-note">Forme = (fitness − fatigue) / fitness, charge réalisée puis planifiée, mesurée en RPE × durée et en charge Intervals.icu (allures).
-          Zones Intervals.icu : <span style="color:#f5a524">trop frais &gt; +20 %</span> · <span style="color:#19b3ff">frais +5 à +20 %</span> ·
-          <span style="color:#8b8d98">zone grise −10 à +5 %</span> · <span style="color:#22c55e">optimal −30 à −10 %</span> · <span style="color:#ef4444">surcharge &lt; −30 %</span>.</p>
+        <h3 class="field-sub">Chrono prédit</h3>
+        ${chrono}
+        ${d.trail && race ? '<button type="button" class="link-btn" id="goalOpen">Parcours et trails passés ›</button>' : ''}
+      </section>
+      ${acwrCard(d)}`;
+    if (d.trail && race) {
+      $('goalOpen').addEventListener('click', () => openTrail(race));
+      if (race.distanceM) {
+        getJson(`/api/competition/trail-prediction?${trailQs(race.distanceM, race.dplusM, race.name)}`).then((r) => {
+          const slot = $('goalChrono');
+          if (slot) slot.innerHTML = r.prediction ? chronoHtml(r.prediction, trailSource(r.prediction), r.steps, r.route.distanceM) : '<p class="caption">Chrono non calculable.</p>';
+        }).catch((e) => {
+          const slot = $('goalChrono');
+          if (slot) slot.innerHTML = `<p class="caption">${escapeHtml(e.message)}</p>`;
+        });
+      }
+    }
+  }
+
+  /** ACWR prévu le matin de la course, avec le plan actuel. */
+  function acwrCard(d) {
+    const a = d.acwr;
+    if (!a) return '';
+    const zone = AcwrGauge.zone(a.race);
+    const gain = a.planIncomplete ? null : d.fitnessGain; // sans plan jusqu'au bout, il ne dit rien
+    const signed = (v) => `${v > 0 ? '+' : v < 0 ? '−' : ''}${Math.abs(v)}`;
+    const gainText = !gain ? '' : gain.min === gain.max ? `${signed(gain.min)} %` : `${signed(gain.min)} à ${signed(gain.max)} %`;
+    let note = 'Un affûtage fait normalement passer l\'ACWR sous 1,0.';
+    if (a.planIncomplete) {
+      const until = a.lastPlanned ? `Plan vide après le ${dateFr(a.lastPlanned, { day: 'numeric', month: 'short' })}` : 'Aucune séance planifiée';
+      note = `<span class="tone-warn">⚠ ${until} : ${zone ? 'chiffre provisoire' : 'ACWR du jour J pas encore calculable'}</span>`;
+    }
+    return `
+      <section class="card race-acwr" title="Charge des 7 jours avant la course ÷ moyenne hebdomadaire des 28 jours d'avant, séances planifiées comprises">
+        <div class="card-top"><h3 class="card-title">ACWR le jour J</h3>${AcwrGauge.has(a.today) ? `<span class="caption">aujourd'hui ${AcwrGauge.fmt(a.today)}</span>` : ''}</div>
+        <div class="race-acwr-head"><div class="big-stat">${AcwrGauge.fmt(a.race)} <small>${zone ? zone.label.toLowerCase() : ''}</small></div>${gainText ? `<span class="caption">Fitness d'ici là <b>${gainText}</b></span>` : ''}</div>
+        ${AcwrGauge.bar(a.race)}
+        <p class="caption">${note}</p>
       </section>`;
   }
 
+  // ── Courses à venir : une ligne par course ──────────────────────────────────
   let upcoming = [];
   function renderUpcoming(d) {
     upcoming = d.upcoming || [];
     const node = $('upcomingRaces');
-    if (!upcoming.length) {
-      node.innerHTML = '<p class="caption" style="margin:0;">Aucune course planifiée.</p>';
-      return;
+    const rows = upcoming.map((r, i) => {
+      const info = [shortDate(r.date), priorityOf(r), r.distanceM ? fmtKm(r.distanceM) : null, r.dplusM ? dplusText(r.dplusM) : null].filter(Boolean).join(' · ');
+      const inner = `<i class="line-mark" style="background:${r.trail ? 'var(--sport-trail)' : 'var(--sport-run)'}"></i>
+        <div class="line-main"><strong>${escapeHtml(r.name)}</strong><span>${info}</span></div>
+        <span class="line-value">${countdown(r.daysToGo)}</span>`;
+      // Trail : page de la course. Route : rien à régler d'autre que la course elle-même.
+      if (!r.trail && boot.readOnly) return `<div class="line-row">${inner}</div>`;
+      return `<button type="button" class="line-row line-btn" data-i="${i}">${inner}<span class="line-chev" aria-hidden="true">›</span></button>`;
+    }).join('');
+    node.innerHTML = `${rows || '<p class="caption">Aucune course planifiée.</p>'}
+      <button type="button" class="line-row line-btn" id="otherRoute"><i class="line-mark" style="background:var(--border-strong)"></i><div class="line-main"><strong>Autre parcours</strong><span>chrono trail d'après un GPX, sans course au calendrier</span></div><span class="line-chev" aria-hidden="true">›</span></button>`;
+    node.querySelectorAll('[data-i]').forEach((b) => b.addEventListener('click', () => {
+      const race = upcoming[Number(b.dataset.i)];
+      if (race.trail) openTrail(race);
+      else openRaceForm(race);
+    }));
+    $('otherRoute').addEventListener('click', () => openTrail(null));
+    // Page trail ouverte : la course a pu être modifiée.
+    if (page && page.race) {
+      const fresh = upcoming.find((r) => r.id === page.race.id);
+      if (fresh && JSON.stringify(fresh) !== JSON.stringify(page.race)) showTrail(fresh);
     }
-    const canEdit = !boot.readOnly;
-    node.innerHTML = `<div class="comp-table-wrap"><table class="zone-table comp-table">
-      <thead><tr><th>Date</th><th>Course</th><th>Priorité</th><th>Distance</th><th>D+</th><th></th>${canEdit ? '<th></th>' : ''}</tr></thead>
-      <tbody>${upcoming.map((r, i) => `<tr>
-        <td>${dateFr(r.date, { day: 'numeric', month: 'short', year: 'numeric' })}</td>
-        <td>${escapeHtml(r.name)}${r.trail ? ' <span class="comp-chip">Trail</span>' : ''}</td>
-        <td>${r.priority || r.category.replace('RACE_', '')}</td>
-        <td>${r.distanceM ? fmtKm(r.distanceM) : '–'}</td>
-        <td>${r.dplusM != null ? `${r.dplusM} m` : '–'}</td>
-        <td class="num">J-${r.daysToGo}</td>
-        ${canEdit ? `<td><button type="button" class="btn-ghost btn-sm race-edit" data-i="${i}">Modifier</button></td>` : ''}</tr>`).join('')}</tbody></table></div>`;
-    node.querySelectorAll('.race-edit').forEach((b) => b.addEventListener('click', () => openRaceForm(upcoming[Number(b.dataset.i)])));
   }
 
   function loadGoal(useCache = true) {
@@ -109,8 +146,46 @@
     });
   }
 
-  // ── Trail : GPX → distance, D+, profil → prédiction ─────────────────────────
-  let route = null;
+  // ── Page d'un trail ─────────────────────────────────────────────────────────
+  let page = null; // { race } : page ouverte (race null = autre parcours)
+  const routes = new Map(); // GPX chargés, par course
+
+  const routeKey = () => (page && page.race ? page.race.id : 'libre');
+
+  function showPage(open) {
+    $('compHome').hidden = open;
+    $('trailPage').hidden = !open;
+    window.scrollTo({ top: 0 });
+  }
+
+  function openTrail(race) {
+    closeRaceForm();
+    history.pushState({ trail: true }, '');
+    showTrail(race);
+    showPage(true);
+  }
+
+  function showTrail(race) {
+    page = { race };
+    $('trailTitle').textContent = race ? race.name : 'Autre parcours';
+    $('trailMeta').textContent = race ? `${shortDate(race.date)} · ${countdown(race.daysToGo)} · ${RACE_LABEL[race.category] || 'Course'}` : 'Chrono trail sans course au calendrier';
+    if ($('trailEdit')) $('trailEdit').hidden = !race;
+    $('trailResult').innerHTML = '';
+    showRoute();
+    if (readRoute()) predict();
+    else {
+      $('trailInputs').open = true;
+      $('trailResult').innerHTML = '<p class="caption">Ajoute le GPX du parcours, ou saisis la distance et le D+.</p>';
+      if (!candidatesLoaded) loadCandidates();
+    }
+  }
+
+  // Retour du téléphone ou du navigateur : revient à la liste des courses.
+  window.addEventListener('popstate', () => {
+    page = null;
+    closeRaceForm();
+    showPage(false);
+  });
 
   /** Lit un GPX : trace (trkpt) ou, à défaut, itinéraire (rtept). */
   function parseGpx(text, fileName) {
@@ -167,12 +242,19 @@
     <div class="trail-profile-scale caption"><span>${Math.round(lo)} m</span><span>${Math.round(hi)} m</span></div>`;
   }
 
+  /** Parcours affiché : le GPX chargé, sinon la distance et le D+ de la course. */
   function showRoute() {
-    $('trailKm').value = route ? (Math.round(route.distanceM / 100) / 10) : '';
-    $('trailDplus').value = route && route.dplusM != null ? Math.round(route.dplusM) : '';
+    const route = routes.get(routeKey());
+    const race = page.race;
+    const distanceM = route ? route.distanceM : race && race.distanceM;
+    const dplusM = route && route.dplusM != null ? route.dplusM : race && race.dplusM;
+    $('trailKm').value = distanceM ? Math.round(distanceM / 100) / 10 : '';
+    $('trailDplus').value = dplusM != null ? Math.round(dplusM) : '';
+    $('trailImport').textContent = route ? 'Changer le GPX' : 'Ajouter le GPX du parcours';
     $('trailRouteInfo').innerHTML = route
       ? `<strong>${escapeHtml(route.name)}</strong> · ${fmtKm(route.distanceM)}${route.dplusM != null ? ` · ${Math.round(route.dplusM)} m D+ · ${Math.round(route.dminusM)} m D−` : ' · pas d\'altitude dans le GPX : saisis le D+'}${profileSvg(route.profile)}`
       : '';
+    $('trailInputs').open = Boolean(route && route.dplusM == null);
   }
 
   // Sélection des trails passés : courses du calendrier cochées par défaut, activités intenses à cocher.
@@ -195,30 +277,43 @@
   }
   let candidates = [];
 
+  let candidatesLoaded = false;
+  let showAll = false; // tous les trails passés, ou les retenus et les plus récents
+  const SHORT_LIST = 5;
+
+  function setCandidates(list) {
+    candidates = list || [];
+    candidatesLoaded = true;
+    renderCandidates();
+  }
+
   function renderCandidates() {
     const node = $('trailCandidates');
     if (!candidates.length) {
-      node.innerHTML = '<p class="caption">Aucun trail passé : ajoute tes courses passées (bouton « Ajouter une course », date passée) ou fais quelques sorties trail.</p>';
+      node.innerHTML = `<p class="caption">Aucun trail passé : ${boot.readOnly ? '' : 'ajoute tes courses passées (« + Course », date passée) ou '}fais quelques sorties trail.</p>`;
       return;
     }
     const n = candidates.filter((c) => c.selected).length;
+    const order = candidates.map((c, i) => i);
+    // Liste courte : les trails retenus d'abord, puis les plus récents.
+    const shown = showAll ? order : order.sort((a, b) => candidates[b].selected - candidates[a].selected || a - b).slice(0, Math.max(SHORT_LIST, n));
+    const more = candidates.length > shown.length || showAll;
     node.innerHTML = `
-      <h4 class="field-sub">Trails pris en compte <span class="caption">(${n} sur ${candidates.length})</span></h4>
-      <p class="caption" style="margin-top:0;">Courses du calendrier cochées par défaut, et tes activités trail les plus intenses des 24 derniers mois (charge Intervals.icu par heure). Ton choix est gardé sur cet appareil.</p>
-      <div class="comp-table-wrap"><table class="zone-table comp-table trail-pick">
-        <thead><tr><th></th><th>Date</th><th>Activité</th><th>Distance</th><th>D+</th><th>Durée</th><th>Intensité</th></tr></thead>
-        <tbody>${candidates.map((c, i) => `<tr class="${c.selected ? 'is-on' : ''}">
-          <td><input type="checkbox" data-i="${i}" ${c.selected ? 'checked' : ''} aria-label="Prendre en compte ${escapeHtml(c.name)}"></td>
-          <td>${dateFr(c.date, { day: 'numeric', month: 'short', year: 'numeric' })}</td>
-          <td>${escapeHtml(c.name)}${c.kind === 'course' ? ` <span class="comp-chip">${(c.category || 'RACE').replace('RACE_', 'Course ')}</span>` : ''}</td>
-          <td>${fmtKm(c.distanceM)}</td><td>${Math.round(c.dplusM)} m</td><td class="num">${fmtHms(c.secs)}</td>
-          <td class="num">${c.intensity ?? '–'}</td></tr>`).join('')}</tbody></table></div>`;
+      <div class="card-top"><h3 class="card-title">${n ? `Calé sur ${n} trail${n > 1 ? 's' : ''} passé${n > 1 ? 's' : ''}` : 'Trails passés'}</h3>${more && candidates.length > SHORT_LIST ? `<button type="button" class="link-btn" id="trailAll">${showAll ? 'Réduire' : `Tout voir (${candidates.length})`}</button>` : ''}</div>
+      <div class="card trail-list">${shown.map((i) => {
+        const c = candidates[i];
+        return `<label class="line-row"><input type="checkbox" class="line-check" data-i="${i}" ${c.selected ? 'checked' : ''}>
+          <span class="line-main"><strong>${escapeHtml(c.name)}${c.kind === 'course' ? ` <em class="comp-chip">${(c.category || 'RACE').replace('RACE_', 'Course ')}</em>` : ''}</strong><span>${shortDate(c.date)} · ${fmtKm(c.distanceM)} · ${dplusText(c.dplusM)}</span></span>
+          <span class="line-value">${fmtHms(c.secs)}</span></label>`;
+      }).join('')}</div>
+      <p class="caption">Tes courses sont cochées d'office. Les autres sont tes sorties trail les plus intenses des 24 derniers mois. Ton choix est gardé sur cet appareil.</p>`;
+    if ($('trailAll')) $('trailAll').addEventListener('click', () => { showAll = !showAll; renderCandidates(); });
     node.querySelectorAll('input[type=checkbox]').forEach((box) => box.addEventListener('change', () => {
       const c = candidates[Number(box.dataset.i)];
       c.selected = box.checked;
       setSelected(c, box.checked);
-      renderCandidates();
       if (readRoute()) predict();
+      else renderCandidates();
     }));
   }
 
@@ -229,42 +324,43 @@
   async function loadCandidates() {
     try {
       const r = await getJson(`/api/competition/trail-prediction?${new URLSearchParams({ athleteId, ...selectionQs() })}`);
-      candidates = r.candidates || [];
-      renderCandidates();
+      setCandidates(r.candidates);
     } catch (e) {
       $('trailCandidates').innerHTML = `<p class="alert alert-error">${escapeHtml(e.message)}</p>`;
     }
   }
 
   function readRoute() {
-    const km = parseFloat(String($('trailKm').value).replace(',', '.'));
-    const dplus = parseFloat(String($('trailDplus').value).replace(',', '.')) || 0;
-    return km > 1 ? { km, dplus } : null;
+    const num = (id) => parseFloat(String($(id).value).replace(',', '.'));
+    const km = num('trailKm');
+    return km > 1 ? { km, dplus: num('trailDplus') || 0 } : null;
   }
 
+  let predictSeq = 0;
   async function predict() {
     const r0 = readRoute();
     const out = $('trailResult');
     if (!r0) {
-      out.innerHTML = '<p class="alert alert-warning">Charge un GPX ou saisis la distance.</p>';
+      out.innerHTML = '<p class="caption">Ajoute le GPX du parcours, ou saisis la distance et le D+.</p>';
       return;
     }
-    out.innerHTML = '<p class="caption">Calcul en cours…</p>';
-    const qs = new URLSearchParams({ athleteId, distanceM: Math.round(r0.km * 1000), dplusM: Math.round(r0.dplus), name: route ? route.name : '', ...selectionQs() });
+    const seq = ++predictSeq;
+    out.classList.add('is-loading');
+    if (!out.querySelector('.chrono')) out.innerHTML = '<p class="caption">Calcul du chrono…</p>';
+    const route = routes.get(routeKey());
+    const name = route ? route.name : page.race ? page.race.name : '';
     try {
-      const r = await getJson(`/api/competition/trail-prediction?${qs}`);
+      const r = await getJson(`/api/competition/trail-prediction?${trailQs(r0.km * 1000, r0.dplus, name)}`);
+      if (seq !== predictSeq) return;
       const p = r.prediction;
-      candidates = r.candidates || candidates;
-      renderCandidates();
       out.innerHTML = `
-        <div class="race-stats">
-          ${p ? stat('Chrono prédit', `${fmtHms(p.fast)} – ${fmtHms(p.slow)}`, `≈ ${fmtHms(p.mid)} · ${fmtPace(p.paceMid)}/km · confiance ${p.confidence}`, { wide: true }) : stat('Chrono prédit', '–', 'Non calculable.', { wide: true })}
-          ${stat('Distance-effort', fmtKm(r.route.effortM), 'distance + coût du D+')}
-          ${p ? stat('Base', p.races ? `${p.races} trail${p.races > 1 ? 's' : ''}` : 'Allure seuil', p.k ? `exposant ${String(p.k).replace('.', ',')}` : 'aucun trail retenu') : ''}
-        </div>
-        <details class="race-steps"><summary>Détail du calcul</summary><ul>${(r.steps || []).map((x) => `<li>${escapeHtml(x)}</li>`).join('')}</ul></details>`;
+        ${p ? chronoHtml(p, trailSource(p), r.steps, r.route.distanceM) : '<p class="caption">Chrono non calculable.</p>'}
+        <div class="trail-stats"><div><span>Distance</span><strong>${fmtKm(r.route.distanceM)}</strong></div><div><span>D+</span><strong>${Math.round(r.route.dplusM).toLocaleString('fr-FR')} m</strong></div><div title="Distance + coût du D+"><span>Effort</span><strong>${fmtKm(r.route.effortM)}</strong></div></div>`;
+      setCandidates(r.candidates);
     } catch (e) {
-      out.innerHTML = `<p class="alert alert-error">${escapeHtml(e.message)}</p>`;
+      if (seq === predictSeq) out.innerHTML = `<p class="alert alert-error">${escapeHtml(e.message)}</p>`;
+    } finally {
+      if (seq === predictSeq) out.classList.remove('is-loading');
     }
   }
 
@@ -289,18 +385,26 @@
       ? `Modification de « ${race.name} » dans ton calendrier Intervals.icu.`
       : 'La course est créée dans ton calendrier Intervals.icu. Une date passée sert à enregistrer une ancienne course pour la prédiction trail.';
     form.hidden = false;
-    form.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    form.scrollIntoView({ block: 'center', behavior: 'smooth' });
     form.nom.focus();
+  }
+
+  function closeRaceForm() {
+    const form = $('addRaceForm');
+    if (!form) return;
+    form.hidden = true;
+    editingId = null;
   }
 
   function setupAddRace() {
     const form = $('addRaceForm');
     if (!form) return;
     $('addRaceBtn').addEventListener('click', () => {
-      if (!form.hidden && !editingId) form.hidden = true;
+      if (!form.hidden && !editingId) closeRaceForm();
       else openRaceForm(null);
     });
-    $('addRaceCancel').addEventListener('click', () => { form.hidden = true; editingId = null; });
+    $('addRaceCancel').addEventListener('click', closeRaceForm);
+    $('trailEdit').addEventListener('click', () => openRaceForm(page.race));
     form.addEventListener('submit', async (e) => {
       e.preventDefault();
       const msg = $('addRaceMsg');
@@ -323,7 +427,7 @@
         form.querySelector('button[type=submit]').textContent = 'Ajouter au calendrier';
         CapCache.remove(`comp:${athleteId}`);
         loadGoal(false);
-        if (past) loadCandidates();
+        if (past) candidatesLoaded = false;
       } catch (err) {
         msg.innerHTML = `<span style="color:#ef4444">${escapeHtml(err.message)}</span>`;
       } finally {
@@ -339,7 +443,7 @@
     if (!file) return;
     try {
       if (file.size > MAX_FILE_BYTES) throw new Error('Fichier trop lourd (15 Mo au maximum).');
-      route = parseGpx(await file.text(), file.name);
+      routes.set(routeKey(), parseGpx(await file.text(), file.name));
       showRoute();
       predict();
     } catch (err) {
@@ -347,8 +451,8 @@
     }
   });
   $('trailPredictBtn').addEventListener('click', predict);
+  $('trailBack').addEventListener('click', () => history.back());
 
   setupAddRace();
   loadGoal();
-  loadCandidates();
 })();

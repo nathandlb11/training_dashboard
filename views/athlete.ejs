@@ -16,47 +16,42 @@
 
       <div class="athlete-head">
         <div>
-          <h2 class="athlete-title">Athlète</h2>
-          <p class="caption" id="athleteMeta" style="margin:2px 0 0;">Chargement des réglages…</p>
+          <h1 class="athlete-title">Athlète</h1>
+          <p class="page-subtitle" id="athleteMeta">Chargement des réglages…</p>
         </div>
-        <div class="athlete-inline">
-          <div class="segmented" id="sportSwitch" role="group" aria-label="Sport">
-            <button type="button" class="active" data-sport="run">🏃 Course à pied</button>
-            <button type="button" data-sport="ride">🚴 Vélo</button>
-          </div>
-          <div class="segmented" id="viewSwitch" role="group" aria-label="Vue"<% if (readOnly) { %> style="display:none;"<% } %>>
-            <button type="button" class="active" data-view="settings">Paramètres</button>
-            <button type="button" data-view="tests">Tests</button>
-          </div>
+        <div class="segmented seg-soft" id="sportSwitch" role="group" aria-label="Sport">
+          <button type="button" class="active" data-sport="run">Course</button>
+          <button type="button" data-sport="ride">Vélo</button>
         </div>
       </div>
+      <div class="segmented athlete-views" id="viewSwitch" role="group" aria-label="Vue"<% if (readOnly) { %> style="display:none;"<% } %>>
+        <button type="button" class="active" data-view="settings">Paramètres</button>
+        <button type="button" data-view="tests">Tests</button>
+      </div>
 
+      <!-- Grand écran : Paramètres et Tests côte à côte (athlete.js, setView) -->
+      <div class="athlete-cols<%= readOnly ? '' : ' is-split' %>">
       <!-- ── Paramètres ─────────────────────────────────────────── -->
       <section id="settingsView">
-        <div class="athlete-toolbar">
-          <p class="caption" style="margin:0;">Réglages enregistrés sur Intervals.icu : ils servent aussi aux calculs de zones de l'appli.<% if (readOnly) { %> Ton compte permet de les consulter, pas de les modifier.<% } %></p>
-        </div>
+        <h2 class="athlete-col-title">Réglages</h2>
         <div id="settingsBody"><p class="caption">Chargement…</p></div>
       </section>
 
       <!-- ── Tests ──────────────────────────────────────────────── -->
       <section id="testsView" style="display:none;">
-        <div class="card">
-          <div class="card-head">
-            <h3 class="card-title">Données terrain</h3>
-            <div class="athlete-inline">
-              <select id="fieldPeriod" aria-label="Période">
-                <option value="42d">6 semaines</option>
-                <option value="90d" selected>3 mois</option>
-                <option value="180d">6 mois</option>
-                <option value="1y">1 an</option>
-              </select>
-              <label class="athlete-check" id="fieldGapWrap"><input type="checkbox" id="fieldGap" checked /> VAP</label>
-            </div>
+        <h2 class="athlete-col-title">Ce que disent tes données</h2>
+        <div id="fieldTop">
+          <div class="athlete-inline" id="fieldControls">
+            <label class="athlete-check" id="fieldGapWrap"><input type="checkbox" id="fieldGap" checked /> VAP</label>
+            <select id="fieldPeriod" aria-label="Période">
+              <option value="42d">6 semaines</option>
+              <option value="90d" selected>3 mois</option>
+              <option value="180d">6 mois</option>
+              <option value="1y">1 an</option>
+            </select>
           </div>
-          <p class="caption" style="margin:0 0 10px;">Records de la période (Intervals.icu) et estimations qui en découlent. Fiables seulement si la période contient de vrais efforts maximaux (course, test).</p>
-          <div id="fieldBody"><p class="caption">Chargement…</p></div>
         </div>
+        <div id="fieldBody"><p class="caption">Chargement…</p></div>
 
         <div>
           <div class="card" id="runTests">
@@ -121,13 +116,14 @@
           </div>
         </div>
       </section>
+      </div>
 
       <!-- Barre d'enregistrement (modifications en attente) -->
       <div id="saveBar" class="pending-banner athlete-savebar" style="display:none;">
         <span id="saveCount"></span>
         <div style="display:flex;gap:8px;align-items:center;">
-          <button class="btn-ghost" id="discardBtn">Annuler les modifications</button>
-          <button id="saveBtn">Enregistrer sur Intervals.icu</button>
+          <button class="btn-ghost" id="discardBtn">Annuler</button>
+          <button id="saveBtn">Enregistrer</button>
         </div>
       </div>
 

@@ -9,9 +9,14 @@
   <main>
     <div class="dash-header">
       <div>
-        <h1>Vue d'ensemble</h1>
-        <p class="page-subtitle">Charge d'entraînement, forme et intensité.</p>
+        <h1 id="dashTitle"><%= readOnly ? "Vue d'ensemble" : "Aujourd'hui" %></h1>
+        <p class="page-subtitle" id="dashDate"></p>
       </div>
+      <% if (!apiKeyMissing && !error) { %>
+        <button type="button" class="btn-ghost round-btn dash-menu" id="dashMenuBtn" aria-controls="filters-card" aria-expanded="false" aria-label="Dates d'analyse et export">
+          <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg>
+        </button>
+      <% } %>
       <% if (!apiKeyMissing && !error) { %>
         <div class="toolbar" id="filters-card">
           <div class="field">
@@ -57,6 +62,7 @@
   </script>
   <script defer src="/vendor/format.js?v=<%= assetV %>"></script>
   <script defer src="/vendor/athleteCalc.js?v=<%= assetV %>"></script>
+  <script defer src="/js/acwr-gauge.js?v=<%= assetV %>"></script>
   <script defer src="/js/dashboard.js?v=<%= assetV %>"></script>
 </body>
 </html>

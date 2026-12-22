@@ -946,10 +946,9 @@
   }
   function fitRoute() {
     const r = routes[selected];
-    if (r) map.fitBounds(r.coords.map((c) => [c[1], c[0]]), {
-      paddingTopLeft: [30, window.matchMedia('(max-width: 640px)').matches ? 66 : 30], // téléphone : boutons posés sur la carte
-      paddingBottomRight: [30, 30],
-    });
+    // Téléphone : boutons posés en haut de la carte
+    const top = window.matchMedia('(max-width: 640px)').matches ? 66 : 30;
+    if (r) map.fitBounds(r.coords.map((c) => [c[1], c[0]]), TrackMap.framePadding([30, 30], top));
   }
 
   /** Profil d'altitude, rééchantillonné (~800 points) ; le survol place un repère sur la carte. */

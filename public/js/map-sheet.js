@@ -1,7 +1,8 @@
 /* global RouteTool, TrackMap */
 // Onglet Carte sur téléphone : carte plein écran, et la section « Générateur de parcours » en panneau
 // du bas. Une seule vue à la fois (accueil, création, bibliothèque, parcours, choix d'un point) et trois
-// hauteurs (réduit, aperçu, déplié). Sur ordinateur, ce fichier ne fait rien : la page reste en colonne.
+// hauteurs (réduit, aperçu, déplié). Sur grand écran, le même panneau flotte à gauche : pas de hauteurs ni
+// d'accueil, la création est la vue de départ. Entre les deux (tablette), la page reste en colonne.
 (function () {
   'use strict';
 
@@ -9,6 +10,7 @@
   const $ = (id) => document.getElementById(id);
   const { map } = TrackMap;
   const phone = window.matchMedia('(max-width: 640px)');
+  const wide = window.matchMedia('(min-width: 1000px)'); // même largeur que dans style.css et map.js
   const sheet = $('mapSheet');
   const head = $('sheetHead');
   const frame = document.querySelector('.map-frame');
@@ -50,7 +52,8 @@
   }
 
   function show(next, nextState) {
-    view = next;
+    view = wide.matches && next === 'home' ? 'create' : next;
+    next = view;
     state = nextState || (STATES[next].includes('peek') ? 'peek' : 'full');
     sheet.dataset.view = view;
     page.dataset.view = view;
@@ -132,6 +135,12 @@
   // ── Accueil ──────────────────────────────────────────────────
   $('sheetCreate').addEventListener('click', () => show('create'));
   $('sheetLibrary').addEventListener('click', () => show('library'));
+  $('sheetLibraryWide').addEventListener('click', () => show('library'));
+  $('routeMore').addEventListener('click', () => {
+    const open = $('routeForm').classList.toggle('more-open');
+    $('routeMore').textContent = open ? 'Moins de réglages' : 'Plus de réglages';
+    $('routeMore').setAttribute('aria-expanded', String(open));
+  });
   $('sheetImport').addEventListener('click', () => $('routeImport').click());
   $('sheetResume').addEventListener('click', () => show('route'));
   sheet.querySelectorAll('[data-close]').forEach((b) => b.addEventListener('click', () => show('home')));
@@ -166,7 +175,7 @@
   }
   document.addEventListener('cap:routes', (e) => {
     renderRoute();
-    if (!phone.matches) return;
+    if (!phone.matches && !wide.matches) return;
     if (!e.detail.count) {
       if (view === 'route') show('home');
       else layout();
@@ -193,15 +202,28 @@
   $('sheetPickEnd').addEventListener('click', () => RouteTool.stopPicking());
 
   // ── Mise en place ────────────────────────────────────────────
+  // Fenêtres sorties de la zone de carte (fixe), sinon les barres du haut et du bas passeraient dessus
+  document.body.append($('librarySave'), $('routeConfirm'));
+  // La carte commence juste sous la barre du haut
+  const topbar = document.querySelector('.topbar');
+  const placeTop = () => document.body.style.setProperty('--map-top', `${topbar.offsetHeight}px`);
+  placeTop();
+  new ResizeObserver(placeTop).observe(topbar);
   // Message, police chargée, barre de Safari, rotation : la hauteur du contenu ou de l'écran change
   const watcher = new ResizeObserver(() => { if (!drag) layout(); });
+  // Grand écran : le message de recherche apparaît sous le formulaire, parfois sous le bas du panneau
+  new ResizeObserver(() => {
+    if (wide.matches && view === 'create') $('routeMessage').scrollIntoView({ block: 'nearest' });
+  }).observe($('routeMessage'));
   [page, head, $('routeMessage'), $('sheetActions'), $('sheetTiles'), $('sheetChoice')].forEach((el) => watcher.observe(el));
   const apply = () => {
     if (phone.matches) return show(view === 'pick' ? 'home' : view);
     sheet.style.height = frame.style.bottom = '';
     toggleOptions(false);
+    if (wide.matches) show(view === 'pick' ? 'create' : view);
     map.invalidateSize({ animate: false });
   };
   phone.addEventListener('change', apply);
+  wide.addEventListener('change', apply);
   apply();
 })();

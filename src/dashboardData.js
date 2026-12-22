@@ -319,6 +319,63 @@ function buildDailyAcwr(activities, futureDaily, today, displayStart) {
   return out;
 }
 
+/** Jours qui ont déjà une activité réelle enregistrée (avec une charge). */
+const datesWithLoad = (activities) => new Set(activities.filter((a) => a.date && a.foster_load > 0).map((a) => a.date));
+
+/**
+ * Charge planifiée restante, à partir d'aujourd'hui.
+ * buildForecast n'exclut de forecastDaily que les séances déjà liées via paired_activity_id, mais ce
+ * lien Intervals.icu n'est pas toujours fait (délai de sync, sport différent du prévu, séance
+ * avancée/reculée...). Sans ça, une séance réellement faite un jour >= aujourd'hui reste comptée
+ * en "restant" EN PLUS de sa charge réelle déjà comptabilisée -> restante/projetée surestimées.
+ * Donc on exclut aussi toute date qui a déjà une activité réelle enregistrée, peu importe le lien.
+ */
+function remainingPlanDaily(forecast, activities, today) {
+  const done = datesWithLoad(activities);
+  return forecast.forecastDaily.filter((d) => compareIso(d.date, today) >= 0 && !done.has(d.date));
+}
+
+/** ACWR le matin de la course : charge réalisée puis planifiée jusqu'à la veille. */
+function raceMorningAcwr(activities, futureDaily, today, raceDate) {
+  const eve = addDaysIso(raceDate, -1);
+  if (compareIso(eve, today) < 0) {
+    const t = buildDailyAcwr(activities, futureDaily, today, today).today;
+    return t ? t.acwr : null;
+  }
+  // La veille de la course est ajoutée (charge nulle) : le plan peut s'arrêter bien avant.
+  const daily = buildDailyAcwr(activities, [...futureDaily, { date: eve, foster_load: 0 }], today, eve);
+  const i = daily.dates.indexOf(eve);
+  return i === -1 ? null : daily.projected[i];
+}
+
+/**
+ * Onglet « Compétition » : ACWR du jour, ACWR prévu le matin de la course d'après le plan, et date de
+ * la dernière séance planifiée avant elle (un plan incomplet fausse la prévision).
+ */
+async function buildRaceAcwr(apiKey, athleteId, today, raceDate) {
+  // Mêmes fenêtres que racePredictionReport : les réponses sont déjà en cache.
+  const [events, acts] = await Promise.all([
+    fetchCalendarEvents(apiKey, addDaysIso(today, -56), addDaysIso(today, 365), athleteId),
+    fetchIntervalsEvents(apiKey, addDaysIso(today, -180), today, athleteId),
+  ]);
+  const df = prepareActivities(acts);
+  const futureDaily = remainingPlanDaily(buildForecast(events), df, today);
+  const daily = buildDailyAcwr(df, futureDaily, today, today).today;
+  const sessions = (events || [])
+    .filter((e) => ['WORKOUT', 'PLAN'].includes(String(e.category || '').toUpperCase()) && NUM(e.moving_time, 0) > 0)
+    .map((e) => dateOnly(e.start_date_local || e.start_date))
+    .filter((d) => d && compareIso(d, today) >= 0 && compareIso(d, raceDate) < 0)
+    .sort(compareIso);
+  const lastPlanned = sessions.length ? sessions[sessions.length - 1] : null;
+  return {
+    today: daily ? daily.acwr : null,
+    race: raceMorningAcwr(df, futureDaily, today, raceDate),
+    lastPlanned,
+    // Semaine d'avant-course sans aucune séance : le plan n'est pas encore écrit jusqu'au bout.
+    planIncomplete: compareIso(lastPlanned || today, addDaysIso(raceDate, -8)) < 0,
+  };
+}
+
 function weeklySportAgg(rows, periodStart, periodEnd) {
   const inPeriod = rows.filter((r) => r.date && compareIso(r.date, periodStart) >= 0 && compareIso(r.date, periodEnd) <= 0);
   const byWeek = new Map();
@@ -2020,15 +2077,8 @@ async function buildDashboardData({
     const validChronicToToday = loadMetricsToToday.filter((m) => m.chronic_load_4w != null && m.chronic_load_4w > 0);
     currentChronicLoad = validChronicToToday.length ? validChronicToToday.at(-1).chronic_load_4w : null;
   }
-  // buildForecast n'exclut de forecastDaily que les séances déjà liées via paired_activity_id, mais ce
-  // lien Intervals.icu n'est pas toujours fait (délai de sync, sport différent du prévu, séance
-  // avancée/reculée...). Sans ça, une séance réellement faite un jour >= aujourd'hui reste comptée
-  // en "restant" EN PLUS de sa charge réelle déjà comptabilisée -> restante/projetée surestimées.
-  // Donc on exclut aussi toute date qui a déjà une activité réelle enregistrée, peu importe le lien.
-  const realActivityDates = new Set(df.filter((a) => a.date && a.foster_load > 0).map((a) => a.date));
-  const futureDaily = forecast.forecastDaily.filter(
-    (d) => !pastEnd && compareIso(d.date, today) >= 0 && !realActivityDates.has(d.date)
-  );
+  const realActivityDates = datesWithLoad(df);
+  const futureDaily = pastEnd ? [] : remainingPlanDaily(forecast, df, today);
   const plannedWeeklyMap = groupSum(futureDaily, (d) => weekStartMonday(d.date), (d) => d.foster_load);
   // Charge planifiée totale de la semaine (réalisée ou non), pour comparer en direct le
   // "reste à faire" à ce qui était prévu au départ.
@@ -2059,6 +2109,8 @@ async function buildDashboardData({
   const todayKpis = {
     date: today,
     acwr: dailyAcwrChart.today ? dailyAcwrChart.today.acwr : null,
+    // Avec les séances du jour encore prévues.
+    projectedAcwr: dailyAcwrChart.today ? dailyAcwrChart.today.projectedAcwr : null,
     acute: dailyAcwrChart.today ? dailyAcwrChart.today.acute : null,
     chronic: dailyAcwrChart.today ? dailyAcwrChart.today.chronic : null,
     form: formSummary ? formSummary.today : null,
@@ -2242,6 +2294,7 @@ async function buildWeekWidgetData({ apiKey, athleteId = '0' }) {
 
 module.exports = {
   buildDashboardData,
+  buildRaceAcwr,
   buildCompareData,
   buildWeekWidgetData,
   classifyPlannedSessions,

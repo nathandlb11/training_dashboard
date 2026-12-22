@@ -397,6 +397,36 @@
     </div>`;
   }
 
+  /** ACWR réel d'une semaine passée, s'il figure dans l'historique de charge. */
+  function pastWeekAcwr(week) {
+    const hist = chronicData && Array.isArray(chronicData.weeklyHistory) ? chronicData.weeklyHistory : [];
+    const found = hist.find((w) => w.week === week);
+    return found && Number.isFinite(found.acwr) ? found.acwr : null;
+  }
+
+  /** Colonne « Semaine » du calendrier sur grand écran : charge, ACWR, heures (et qualité au survol) par sport.
+   * Elle remplace le bandeau de semaine, gardé sur les écrans étroits (choix fait dans style.css). */
+  function weekSummaryHtml(week, isPast) {
+    const isCurrent = week === currentWeekIso();
+    const metrics = isPast ? { weeklyLoad: pastWeekFoster(week), acwr: pastWeekAcwr(week) } : weekMetrics(week);
+    const zone = window.AcwrGauge.zone(metrics.acwr);
+    const stats = weekSportStats(week);
+    const sports = [['Run', 'run', 'Course'], ['Ride', 'ride', 'Vélo']]
+      .filter(([sport]) => stats[sport].min >= 1)
+      .map(([sport, cls, label]) => {
+        const { min, q, est } = stats[sport];
+        const tilde = est ? '~' : '';
+        const quality = q != null ? `<em title="Qualité pondérée : sub-seuil ×1 + VO2 ×2">Q ${tilde}${fmtMinutes(Math.round(q))}</em>` : '';
+        return `<div class="mcal-sum-sport chip-${cls}" title="${label}"><i></i><span>${tilde}${fmtMinutes(Math.round(min))}</span>${quality}</div>`;
+      }).join('');
+    return `<div class="mcal-sum${isCurrent ? ' is-current' : ''}" data-week="${week}">
+      <span class="mcal-sum-title">${isCurrent ? 'Cette semaine' : isPast ? 'Réalisé' : 'Prévu'}</span>
+      <strong class="mcal-sum-load">${Math.round(metrics.weeklyLoad).toLocaleString('fr-FR')} <small>Foster</small></strong>
+      ${zone ? `<div class="mcal-sum-acwr" title="${zone.label} : ${zone.hint}"><i style="background:${zone.color}"></i>ACWR <b>${window.AcwrGauge.fmt(metrics.acwr)}</b></div>` : ''}
+      ${sports}
+    </div>`;
+  }
+
   function renderMonthCalendar() {
     const byWeek = weekView();
     const weeks = byWeek ? [currentWeek] : getMonthWeeks(currentYear, currentMonth);
@@ -420,17 +450,17 @@
       });
     }
 
-    let html = `<div class="mcal-header">${DAYS_FR.map((d) => `<div class="mcal-dayname">${d}</div>`).join('')}</div>`;
+    let html = `<div class="mcal-header">${DAYS_FR.map((d) => `<div class="mcal-dayname">${d}</div>`).join('')}<div class="mcal-dayname mcal-sum-head">Semaine</div></div>`;
 
     for (const monIso of weeks) {
       const weekEnd = addDaysIso(monIso, 6);
       const daysHtml = Array.from({ length: 7 }, (_, i) => dayCellHtml(addDaysIso(monIso, i), byWeek || addDaysIso(monIso, i).slice(5, 7) === monthStr, todayStr)).join('');
       if (weekEnd >= todayStr) {
-        html += `<div class="mcal-week-block">${weekActionsHtml(monIso)}<div class="mcal-week">${daysHtml}</div></div>`;
+        html += `<div class="mcal-week-block">${weekActionsHtml(monIso)}<div class="mcal-week">${daysHtml}${weekSummaryHtml(monIso, weekEnd < todayStr)}</div></div>`;
       } else {
         // Semaine passée : bandeau d'information seul (charge réelle, heures et qualité par sport).
         html += `<div class="mcal-week-block"><div class="mcal-week-actions mcal-week-past"><div><strong>Semaine du ${fmtDateFR(monIso)}</strong>
-          <span class="caption">${Math.round(pastWeekFoster(monIso))} Foster${weekSportText(monIso)}</span></div></div><div class="mcal-week">${daysHtml}</div></div>`;
+          <span class="caption">${Math.round(pastWeekFoster(monIso))} Foster${weekSportText(monIso)}</span></div></div><div class="mcal-week">${daysHtml}${weekSummaryHtml(monIso, weekEnd < todayStr)}</div></div>`;
       }
     }
 
@@ -506,15 +536,24 @@
     return Number.isFinite(s.trainingLoad) ? Math.round(s.trainingLoad) : null;
   }
 
+  /** Couleur du sport d'une carte de séance (barre à gauche, sur grand écran). */
+  function chipSportClass(type) {
+    if (/trail/i.test(type)) return 'chip-trail';
+    if (isRunType(type)) return 'chip-run';
+    if (isBikeType(type)) return 'chip-ride';
+    return type === 'WeightTraining' || type === 'Strength' ? 'chip-strength' : '';
+  }
+
   function sessionChipHtml(s, mode) {
-    const icon = sportIcon(s.type || s.sport || '');
+    const type = s.type || s.sport || '';
+    const icon = sportIcon(type);
     const name = escHtml(s.name || s.seance || '');
     const durMin = s.moving_time ? Math.round(s.moving_time / 60) : (s.movingTime ? Math.round(s.movingTime / 60) : null);
     const dur = durMin ? fmtMinutes(durMin) : (s.temps || '');
     if (mode === 'pending') {
       const load = Math.round(pendingLoad(s));
       const zoneBar = chipZoneBarHtml(zoneSportSupported(s.type) ? zonesFromText(s.type, s.description) : null);
-      return `<div class="session-chip pending" draggable="${!touchScreen}" data-movable="1" data-pending-id="${escHtml(s.id)}" title="${name} · Glisser pour déplacer · cliquer pour modifier">
+      return `<div class="session-chip pending ${chipSportClass(type)}" draggable="${!touchScreen}" data-movable="1" data-pending-id="${escHtml(s.id)}" title="${name} · Glisser pour déplacer · cliquer pour modifier">
         <span class="chip-icon">${icon}</span><span class="chip-name">${name}</span>
         ${s.qualityKind ? `<span class="chip-quality">${escHtml(s.qualityKind)}</span>` : ''}
         ${dur ? `<span class="chip-dur">${dur}</span>` : ''}
@@ -538,7 +577,7 @@
       : s.status === 'done' ? ` · Réalisée (${pct}% de la charge prévue)`
       : s.status === 'missed' ? ' · Non réalisée'
       : '';
-    const cls = `session-chip real${statusCls}${s.edited ? ' edited' : ''}${s.toDelete ? ' to-delete' : ''}`;
+    const cls = `session-chip real ${chipSportClass(s.realType || type)}${statusCls}${s.edited ? ' edited' : ''}${s.toDelete ? ' to-delete' : ''}`;
     const draggable = !isExtra && !s.toDelete;
     // Cliquer sur une séance passée (réalisée, manquée ou hors plan) ouvre le récap détaillé plutôt
     // que l'éditeur (qui n'a de sens que pour une séance à venir/du jour, ou une activité réelle éditable).
@@ -2328,7 +2367,8 @@
     renderMonthCalendar();
     fetchCalendarMonth(currentYear, currentMonth);
     requestAnimationFrame(() => {
-      const bar = el.monthGrid.querySelector(`.mcal-week-actions[data-week="${week}"]`);
+      // Bandeau de semaine, ou colonne « Semaine » sur grand écran : celui des deux qui est affiché
+      const bar = [...el.monthGrid.querySelectorAll(`[data-week="${week}"]`)].find((b) => b.offsetHeight);
       if (!bar) return;
       bar.scrollIntoView({ behavior: 'smooth', block: 'start' });
       bar.classList.add('flash');

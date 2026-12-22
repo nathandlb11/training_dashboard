@@ -8,10 +8,10 @@ filtres interactifs.
 
 ## Fonctionnalités
 
-- **Compétition** : course visée (forme le jour J, chrono prédit et détail du calcul), courses à
+- **Compétition** : course visée (chrono prédit et détail du calcul, ACWR prévu le jour J avec le plan actuel), courses à
   venir (ajout ou modification d'une course, passée ou à venir, dans le calendrier Intervals.icu ;
-  API coach : `GET /api/coach/courses`, `POST /api/coach/course` et `/course/:id`), prédiction trail à partir d'un GPX calée sur les trails passés.
-- **Dashboard** : KPI du jour (VFC et FC de repos colorées selon la norme 60 jours, forme du jour, heures
+  API coach : `GET /api/coach/courses`, `POST /api/coach/course` et `/course/:id`), une page par trail : prédiction à partir du GPX, calée sur les trails passés.
+- **Dashboard** : KPI du jour (ACWR du jour, VFC et FC de repos situées dans la norme 60 jours, heures
   d'entraînement et km / D+ à pied sur 7 jours, comparés aux 7 jours d'avant), ACWR hebdomadaire, TRIMP hebdomadaire (2e mesure de
   charge, réel + estimation planifiée à partir des zones de la séance ou,
   à défaut, du TRIMP moyen des séances similaires), volume CAP (km / D+ /
@@ -124,8 +124,8 @@ Code : `src/racePrediction.js`. Détail lisible par Claude : `GET /api/coach/pre
 - **Forme** = (fitness − fatigue) / fitness, moyennes exponentielles 42 j et 7 j de la charge
   quotidienne, réalisée puis planifiée. Deux mesures de la charge, d'où une fourchette : RPE × minutes
   (Foster) et charge Intervals.icu (« allures » : calculée par Intervals.icu depuis l'allure, la FC
-  ou la puissance). Affichée dans l'onglet Compétition (jour J, évolution de la fitness) et dans les
-  KPI du jour (forme du jour). Couleurs selon les zones d'Intervals.icu : > +20 % trop frais,
+  ou la puissance). Donnée par l'API coach ; l'appli affiche l'ACWR à la place (du jour dans le
+  Dashboard, prévu le jour J dans Compétition), l'onglet Compétition ne gardant que l'évolution de la fitness. Couleurs selon les zones d'Intervals.icu : > +20 % trop frais,
   +5 à +20 % frais, −10 à +5 % zone grise, −30 à −10 % optimal, < −30 % surcharge.
 - **VFC et FC de repos du jour** : comparées à la norme personnelle des 60 jours précédents. VFC en
   écarts-types (< −1,5 très basse, −1,5 à −0,5 basse, normale jusqu'à +1,5, au-delà haute) ; FC de

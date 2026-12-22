@@ -220,86 +220,76 @@
   // ------------------------------------------------------------
   // KPIs
   // ------------------------------------------------------------
-  const KPI_ICON = {
-    pulse: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 12 7 12 10 5 14 19 17 12 21 12"/></svg>',
-    flame: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8.5 14.5A2.5 2.5 0 0 0 11 17a2.5 2.5 0 0 0 2.5-2.5c0-1.38-.5-2-1-3-1.072-2.143-.224-4.054 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7.5 7.5 0 1 1-15 0c0-1.153.433-2.294 1-3 1.464-1.85 2.5-3.5 2.5-3.5"/></svg>',
-    clock: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/></svg>',
-    mountain: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m8 3 4 8 5-5 5 15H2L8 3z"/></svg>',
-    check: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="16" rx="2"/><line x1="3" y1="10" x2="21" y2="10"/><path d="m9 15 2 2 4-4"/></svg>',
-  };
+  /** Position de la valeur du jour par rapport à la norme personnelle sur 60 jours (moyenne ± écart-type). */
+  function normBar(m) {
+    if (!m || !m.baseline || !(m.baseline.sd > 0)) return '';
+    const { mean, sd } = m.baseline;
+    const left = Math.min(97, Math.max(3, ((m.value - (mean - 3 * sd)) / (6 * sd)) * 100));
+    return `<div class="norm" aria-hidden="true"><i></i><b style="left:${left.toFixed(1)}%;background:${m.zone ? m.zone.color : 'var(--text)'}"></b></div>`;
+  }
 
-  /** KPI du jour : HRV et FC de repos, forme du jour, heures sur 7 jours (tous sports), km et D+ à pied sur 7 jours. */
+  /** KPI du jour : ACWR, VFC, FC de repos, heures sur 7 jours (tous sports), km et D+ à pied sur 7 jours. */
   function renderKpis(data) {
     const t = data.todayKpis;
     if (!t) return '';
-    const past = data.meta.pastEnd;
     const l = t.last7;
     const p = t.prev7;
+    const fr = (v, d = 1) => v.toFixed(d).replace('.', ',');
     const delta = (cur, prev, unit) => {
       if (!prev && !cur) return 'aucune séance';
       const d = cur - prev;
-      return `${d >= 0 ? '+' : '−'}${Math.abs(d).toFixed(1)} ${unit} vs 7 j d'avant`;
+      return `${d >= 0 ? '+' : '−'}${fr(Math.abs(d))} ${unit} vs 7 j d'avant`;
     };
-    // VFC et FC de repos : dernière valeur connue, colorée selon sa zone (norme personnelle 60 j).
+    const zone = AcwrGauge.zone(t.acwr);
+    const projected = AcwrGauge.has(t.projectedAcwr) && AcwrGauge.has(t.acwr) && Math.abs(t.projectedAcwr - t.acwr) >= 0.005;
+    const hero = `
+      <div class="kpi kpi-acwr" title="Charge des 7 derniers jours ÷ moyenne hebdomadaire des 28 jours d'avant">
+        <div class="kpi-acwr-head">
+          <div><div class="label">ACWR ${data.meta.pastEnd ? `au ${formatFr(t.date)}` : 'du jour'}</div><div class="value">${AcwrGauge.fmt(t.acwr)}</div></div>
+          <div class="kpi-acwr-zone">${zone ? `<strong><i style="background:${zone.color}"></i>${zone.label}</strong><span>${zone.hint}</span>` : "<span>pas assez d'historique</span>"}</div>
+        </div>
+        ${AcwrGauge.bar(t.acwr)}
+        ${zone ? `<div class="sub">7 j : ${fmtInt(t.acute)} · chronique : ${fmtInt(t.chronic)}${projected ? ` · <b>${AcwrGauge.fmt(t.projectedAcwr)}</b> après la séance prévue` : ''}</div>` : ''}
+      </div>`;
+    // VFC et FC de repos : dernière valeur connue, située dans la norme personnelle.
     const w = t.wellness || {};
-    const wv = (m, unit) => (m ? `<span${m.zone ? ` style="color:${m.zone.color}"` : ''}>${Math.round(m.value)}</span> <small>${unit}</small>` : '–');
-    const wz = (m, name) => (m && m.zone ? `${name} <b style="color:${m.zone.color}">${m.zone.label.toLowerCase()}</b>` : '');
-    const wTitle = (m, name, unit) => (m && m.baseline ? `${name} ${Math.round(m.value)} ${unit} · norme 60 j ${Math.round(m.baseline.mean)} ± ${m.baseline.sd} · moyenne 7 j ${Math.round(m.avg7)}${m.zone ? ` · ${m.zone.label} : ${m.zone.hint}` : ''}` : '');
-    const wDate = (w.hrv && w.hrv.date) || (w.rhr && w.rhr.date);
-    const stale = wDate && wDate !== t.date ? ` · ${formatFr(wDate)}` : '';
-    const fz = t.form && t.form.zone;
+    const wellness = (m, label, unit) => {
+      if (!m) return { label, value: '–', sub: 'pas de donnée' };
+      const b = m.baseline;
+      const stale = m.date && m.date !== t.date ? ` · ${formatFr(m.date).slice(0, 5)}` : '';
+      return {
+        label,
+        value: `${Math.round(m.value)} <small>${unit}</small>`,
+        extra: normBar(m),
+        sub: `${b ? `${m.zone ? `${m.zone.label.toLowerCase()} · ` : ''}norme ${Math.round(b.mean - b.sd)} à ${Math.round(b.mean + b.sd)}` : 'norme en cours de calcul'}${stale}`,
+        title: b ? `Norme 60 j : ${Math.round(b.mean)} ± ${b.sd} · moyenne 7 j : ${Math.round(m.avg7)}${m.zone ? ` · ${m.zone.hint}` : ''}` : '',
+      };
+    };
     const items = [
+      wellness(w.hrv, 'VFC', 'ms'),
+      wellness(w.rhr, 'FC repos', 'bpm'),
+      { label: 'Entraînement · 7 j', value: fmtHours(l.hours), sub: delta(l.hours, p.hours, 'h') },
       {
-        icon: 'pulse', color: 'var(--accent)', label: 'VFC · FC repos',
-        value: w.hrv || w.rhr ? `${wv(w.hrv, 'ms')} · ${wv(w.rhr, 'bpm')}` : '–',
-        sub: w.hrv || w.rhr ? `${[wz(w.hrv, 'VFC'), wz(w.rhr, 'FC')].filter(Boolean).join(' · ') || 'norme en cours de calcul'}${stale}` : 'pas de donnée',
-        title: [wTitle(w.hrv, 'VFC', 'ms'), wTitle(w.rhr, 'FC repos', 'bpm')].filter(Boolean).join('\n'),
-      },
-      {
-        icon: 'flame', color: 'var(--green)', label: 'Forme du jour',
-        value: t.form ? `<span${fz ? ` style="color:${fz.color}"` : ''}>${fmtFormRange(t.form)}</span>` : '–',
-        sub: t.form ? (fz ? `<b style="color:${fz.color}">${fz.label}</b> · ${fz.hint}` : '') : past ? 'sans objet' : "pas assez d'historique",
-        title: t.form ? `RPE ${fmtSigned(t.form.rpe)} % · allures ${fmtSigned(t.form.allures)} % · zones Intervals.icu : > +20 trop frais, +5/+20 frais, −10/+5 zone grise, −30/−10 optimal, < −30 surcharge` : '',
-      },
-      {
-        icon: 'clock', color: 'var(--accent-2)', label: 'Entraînement · 7 j',
-        value: fmtHours(l.hours), sub: delta(l.hours, p.hours, 'h'),
-      },
-      {
-        icon: 'mountain', color: 'var(--orange)', label: 'À pied · 7 j',
-        value: `${l.runKm.toFixed(1)} <small>km</small> · ${Math.round(l.runDplus)} <small>m D+</small>`,
+        label: 'À pied · 7 j',
+        value: `${Math.round(l.runKm)} <small>km</small> · ${fmtInt(l.runDplus)} <small>m D+</small>`,
         sub: delta(l.runKm, p.runKm, 'km'),
       },
     ];
     return `
       <div class="kpis kpis-today">
-        ${items
-          .map(
-            (it) => `
+        ${hero}
+        ${items.map((it) => `
           <div class="kpi"${it.title ? ` title="${it.title}"` : ''}>
-            <div class="kpi-icon" style="--kpi-color:${it.color}">${KPI_ICON[it.icon]}</div>
             <div class="kpi-body">
               <div class="label">${it.label}</div>
               <div class="value">${it.value}</div>
+              ${it.extra || ''}
               <div class="sub">${it.sub}</div>
             </div>
-          </div>`
-          )
-          .join('')}
+          </div>`).join('')}
       </div>`;
   }
 
-  // ------------------------------------------------------------
-  // Formats : forme (fourchette RPE / allures)
-  // ------------------------------------------------------------
-  const PLAN_LABELS = new Set(['Charge planifiée', 'ACWR projeté']); // sans objet avec une date de fin passée
-
-  const fmtSigned = (v) => (v == null ? '–' : `${v > 0 ? '+' : ''}${v}`);
-  /** Fourchette de forme : « +8 à +14 % », ou une seule valeur si les deux méthodes concordent. */
-  function fmtFormRange(r) {
-    if (!r) return '–';
-    return r.min === r.max ? `${fmtSigned(r.min)} %` : `${fmtSigned(r.min)} à ${fmtSigned(r.max)} %`;
-  }
   function formatFr(iso) {
     if (!iso) return '';
     const [y, m, d] = iso.split('-');
@@ -307,336 +297,297 @@
   }
 
   // ------------------------------------------------------------
-  // Séries masquables (graphiques CAP / Vélo) : cases à cocher au-dessus du graphique, choix mémorisé.
-  // Chaque dataset porte `toggleGroups` : il est visible si aucun de ses groupes n'est masqué
-  // (ex : "Heures planifiées" disparaît en masquant "Heures" ou "Planifié").
+  // Période affichée (6 semaines / 3 mois / 6 mois) : simple cadrage des graphiques, sans rechargement.
+  // Les données chargées, elles, dépendent des dates d'analyse.
   // ------------------------------------------------------------
-  function loadHiddenSet(storageKey) {
-    try {
-      const saved = JSON.parse(localStorage.getItem(storageKey) || '[]');
-      return new Set(Array.isArray(saved) ? saved : []);
-    } catch (e) {
-      return new Set();
-    }
+  const RANGES = { '6s': 42, '3m': 91, tout: null };
+  const AHEAD_DAYS = { '6s': 41, '3m': 41, tout: 83 }; // planifié montré après la semaine en cours
+  const isPhone = window.matchMedia('(max-width: 640px)').matches;
+  let range = localStorage.getItem('dash.range');
+  if (!(range in RANGES)) range = isPhone ? '3m' : 'tout';
+
+  function mondayOf(iso) {
+    const [y, m, d] = iso.split('-').map(Number);
+    return addDays(iso, -((new Date(y, m - 1, d).getDay() + 6) % 7));
   }
 
-  function applySeriesVisibility(chart, hidden) {
-    chart.data.datasets.forEach((ds, idx) => {
-      const groups = ds.toggleGroups || [];
-      chart.setDatasetVisibility(idx, !groups.some((g) => hidden.has(g)));
-    });
-    chart.update();
-  }
+  /** Dernier jour réalisé de l'analyse : aujourd'hui, ou la date de fin choisie. */
+  const refDate = (data) => (data.todayKpis && data.todayKpis.date) || isoDate(new Date());
 
-  /** `groups` : [{ key, label }] ; ne propose que les groupes présents dans les datasets. */
-  function setupSeriesToggles(chartKey, containerId, groups, storageKey) {
-    const chart = charts[chartKey];
-    const el = document.getElementById(containerId);
-    if (!el) return;
-    if (!chart) {
-      el.innerHTML = '';
-      return;
-    }
-    const present = new Set(chart.data.datasets.flatMap((ds) => ds.toggleGroups || []));
-    const available = groups.filter((g) => present.has(g.key));
-    const hidden = loadHiddenSet(storageKey);
-    const save = () => localStorage.setItem(storageKey, JSON.stringify([...hidden]));
-    el.innerHTML = available
-      .map((g) => `<label class="chip-check"><input type="checkbox" value="${g.key}" ${hidden.has(g.key) ? '' : 'checked'}/><span>${escapeHtml(g.label)}</span></label>`)
-      .join('');
-    el.querySelectorAll('input[type="checkbox"]').forEach((cb) => {
-      cb.addEventListener('change', () => {
-        if (cb.checked) hidden.delete(cb.value); else hidden.add(cb.value);
-        save();
-        applySeriesVisibility(chart, hidden);
-      });
-    });
-    // Un clic sur la légende agit comme la case à cocher du groupe principal de la série.
-    chart.options.plugins.legend.onClick = (e, item) => {
-      const ds = chart.data.datasets[item.datasetIndex];
-      const key = ds && ds.toggleGroups && ds.toggleGroups[0];
-      if (!key) return;
-      if (hidden.has(key)) hidden.delete(key); else hidden.add(key);
-      save();
-      const cb = el.querySelector(`input[value="${key}"]`);
-      if (cb) cb.checked = !hidden.has(key);
-      applySeriesVisibility(chart, hidden);
+  /** Premier et dernier jour affichés, null = pas de limite. */
+  function rangeBounds(data) {
+    const days = RANGES[range];
+    const ref = refDate(data);
+    return {
+      from: days ? mondayOf(addDays(ref, -days)) : null,
+      to: data.meta.pastEnd ? null : addDays(mondayOf(ref), AHEAD_DAYS[range]),
     };
-    applySeriesVisibility(chart, hidden);
   }
 
-  const CAP_TOGGLE_GROUPS = [
-    { key: 'km', label: 'Km' },
-    { key: 'dplus', label: 'D+' },
-    { key: 'heures', label: 'Heures' },
-    { key: 'planned', label: 'Planifié' },
-  ];
-  const BIKE_TOGGLE_GROUPS = [
-    { key: 'km', label: 'Km' },
-    { key: 'dplus', label: 'D+' },
-    { key: 'heures', label: 'Heures' },
-    { key: 'kj', label: 'kJ' },
-    { key: 'planned', label: 'Planifié' },
-  ];
+  /**
+   * Bornes de l'axe des dates. `weekly` : demi-semaine de marge de chaque côté pour ne pas couper les
+   * barres, et fin à la dernière semaine planifiée plutôt que sur du vide.
+   */
+  function xLimits(data, weekly) {
+    const { from, to } = rangeBounds(data);
+    if (!weekly) return { min: from || undefined, max: from ? refDate(data) : undefined };
+    const wl = data.acwrChart.weeklyLoad;
+    const thisWeek = mondayOf(refDate(data));
+    const last = to ? wl.weeks.filter((w, i) => w <= to && (wl.planned[i] || 0) > 0).pop() || thisWeek : thisWeek;
+    return {
+      min: addDays(from || mondayOf(els.historyStart.value || data.meta.minDate), -4),
+      max: addDays(last > thisWeek ? last : thisWeek, 4),
+    };
+  }
 
-  // ------------------------------------------------------------
-  // Graphique 2 — CAP (km / D+ / heures)
-  // ------------------------------------------------------------
-  function renderCapChart(data) {
-    destroyChart('cap');
-    const el = document.getElementById('chart-cap');
-    const empty = document.getElementById('cap-empty');
-    const c = data.capChart;
-    if (!c.weeks.length) {
-      el.style.display = 'none';
-      empty.style.display = 'block';
-      setupSeriesToggles('cap', 'cap-toggles', [], 'dash.capHidden');
-      return;
-    }
-    el.style.display = 'block';
-    empty.style.display = 'none';
+  const inRange = (week, { from, to }) => (!from || week >= from) && (!to || week <= to);
+  const weekTitle = (week) => `Semaine du ${new Date(`${week}T00:00:00`).toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' })}`;
 
-    const datasets = [
-      {
-        type: 'bar',
-        label: 'Km',
-        data: c.weeks.map((w, i) => ({ x: w, y: c.km[i] })),
-        backgroundColor: '#FF6B35',
-        stack: 'run',
-        toggleGroups: ['km'],
-        yAxisID: 'y',
-      },
-      {
-        type: 'bar',
-        label: 'D+ (m)',
-        data: c.weeks.map((w, i) => ({ x: w, y: c.dplusScaled[i], dplus: c.dplus[i] })),
-        backgroundColor: '#8B4513',
-        stack: 'run',
-        toggleGroups: ['dplus'],
-        yAxisID: 'y',
-      },
-      {
-        type: 'line',
-        label: 'Heures',
-        data: c.weeks.map((w, i) => ({ x: w, y: c.heures[i] })),
-        borderColor: '#1F77B4',
-        borderWidth: 3,
-        pointRadius: 3,
-        yAxisID: 'y2',
-        toggleGroups: ['heures'],
-      },
+  /** Toutes les semaines (lundis) entre deux semaines, bornes comprises. */
+  function weeksBetween(first, last) {
+    const out = [];
+    for (let w = first; w <= last; w = addDays(w, 7)) out.push(w);
+    return out;
+  }
+
+  function segmented(id, label, options, active) {
+    return `<div class="segmented seg-soft" id="${id}" role="group" aria-label="${label}">${options
+      .map(([key, text]) => `<button type="button" data-key="${key}" class="${key === active ? 'active' : ''}" aria-pressed="${key === active}">${escapeHtml(text)}</button>`).join('')}</div>`;
+  }
+  function onSegment(id, fn) {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.addEventListener('click', (e) => {
+      const b = e.target.closest('button');
+      if (!b) return;
+      el.querySelectorAll('button').forEach((x) => {
+        x.classList.toggle('active', x === b);
+        x.setAttribute('aria-pressed', String(x === b));
+      });
+      fn(b.dataset.key);
+    });
+  }
+
+  const gridColor = 'rgba(255,255,255,0.06)';
+  function weekScales(data, yTick) {
+    return {
+      x: baseTimeScale({ time: { unit: 'week', isoWeekday: 1, tooltipFormat: 'dd/MM/yyyy' }, offset: false, grid: { display: false }, ...xLimits(data, true) }),
+      y: { beginAtZero: true, ticks: { color: '#8b8d98', maxTicksLimit: 5, ...(yTick ? { callback: yTick } : {}) }, grid: { color: gridColor }, border: { display: false } },
+    };
+  }
+  /** Barre réalisée (pleine) et barre planifiée (contour) superposées sur la même semaine. */
+  function realAndPlanned(real, planned, color, label) {
+    const bar = { type: 'bar', grouped: false, maxBarThickness: 26, categoryPercentage: 0.86, barPercentage: 0.9, borderRadius: 3 };
+    return [
+      { ...bar, label, data: real, backgroundColor: color, order: 1 },
+      { ...bar, label: `${label} planifié`, isPlanned: true, data: planned, backgroundColor: hexToRgba(color, 0.14), borderColor: hexToRgba(color, 0.8), borderWidth: 1.5, borderSkipped: false, order: 2 },
     ];
+  }
 
-    if (c.plannedWeeks.length) {
+  // ------------------------------------------------------------
+  // Volume — course à pied et vélo : une donnée à la fois, réalisé et planifié sur la même échelle
+  // ------------------------------------------------------------
+  const VOLUME = {
+    cap: {
+      canvas: 'chart-cap', data: (d) => d.capChart, color: '#ff8a3d', planned: { heures: 'plannedHeures' },
+      metrics: [['km', 'Km'], ['dplus', 'D+'], ['heures', 'Heures']],
+    },
+    bike: {
+      canvas: 'chart-bike', data: (d) => d.bikeChart, color: '#7c6cff', planned: { heures: 'plannedHeures', kj: 'plannedKj' },
+      metrics: [['km', 'Km'], ['dplus', 'D+'], ['heures', 'Heures'], ['kj', 'kJ']],
+    },
+  };
+  const fmtInt = (v) => Math.round(v).toLocaleString('fr-FR');
+  const VOLUME_FMT = {
+    km: (v) => `${v.toFixed(v >= 100 ? 0 : 1).replace('.', ',')} km`,
+    dplus: (v) => `${fmtInt(v)} m`,
+    heures: (v) => fmtHours(v),
+    kj: (v) => `${fmtInt(v)} kJ`,
+  };
+  function volumeMetric(sport) {
+    const saved = localStorage.getItem(`dash.${sport}Metric`);
+    return VOLUME[sport].metrics.some(([k]) => k === saved) ? saved : 'heures';
+  }
+
+  function volumeCard(sport, title, emptyText) {
+    return `
+      <div class="card">
+        <div class="card-top"><h3 class="card-title">${title}</h3><span class="caption" id="${sport}-plan"></span></div>
+        <div class="big-stat" id="${sport}-stat"></div>
+        ${segmented(`${sport}-metric`, 'Donnée affichée', VOLUME[sport].metrics, volumeMetric(sport))}
+        <div class="chart-wrap" id="${sport}-wrap"><canvas id="${VOLUME[sport].canvas}"></canvas></div>
+        <p class="alert alert-info" id="${sport}-empty" style="display:none;">${emptyText}</p>
+        <div class="chart-key" id="${sport}-key"></div>
+      </div>`;
+  }
+
+  function renderVolumeChart(data, sport) {
+    destroyChart(sport);
+    const cfg = VOLUME[sport];
+    const c = cfg.data(data);
+    const metric = volumeMetric(sport);
+    const plannedKey = data.meta.pastEnd ? null : cfg.planned[metric];
+    const thisWeek = mondayOf(refDate(data));
+    const realBy = new Map(c.weeks.map((w, i) => [w, c[metric][i] || 0]));
+    // Plan des semaines terminées : sans intérêt ici, seul le réalisé y est montré.
+    const planBy = new Map((plannedKey ? c.plannedWeeks : []).map((w, i) => [w, (c[plannedKey] || [])[i] || 0]).filter(([w, v]) => w >= thisWeek && v > 0));
+    const raceBy = new Map(c.plannedWeeks.map((w, i) => [w, (c.plannedRaces || [])[i]]));
+    const empty = ![...realBy.values()].some((v) => v > 0) && !planBy.size;
+    setVisible(`${sport}-wrap`, !empty);
+    setVisible(`${sport}-empty`, empty);
+    ['stat', 'plan', 'key'].forEach((k) => { document.getElementById(`${sport}-${k}`).innerHTML = ''; });
+    if (empty) return;
+
+    const all = [...realBy.keys(), ...planBy.keys()].sort();
+    const weeks = weeksBetween(all[0], all[all.length - 1]);
+    const bounds = rangeBounds(data);
+    // Moyenne des semaines terminées affichées, semaines sans séance comprises.
+    const done = weeks.filter((w) => inRange(w, bounds) && (data.meta.pastEnd ? w <= thisWeek : w < thisWeek));
+    const avg = done.length ? done.reduce((t, w) => t + (realBy.get(w) || 0), 0) / done.length : null;
+    const fmt = VOLUME_FMT[metric];
+    if (avg != null) document.getElementById(`${sport}-stat`).innerHTML = `${fmt(avg)} <small>par semaine en moyenne</small>`;
+    if (planBy.has(thisWeek)) document.getElementById(`${sport}-plan`).textContent = `plan : ${fmt(planBy.get(thisWeek))} cette sem.`;
+
+    const datasets = realAndPlanned(
+      weeks.map((w) => ({ x: w, y: realBy.get(w) || null })),
+      weeks.map((w) => ({ x: w, y: planBy.get(w) || null })),
+      cfg.color, cfg.metrics.find(([k]) => k === metric)[1]);
+    if (!planBy.size) datasets.pop();
+    if (avg > 0) {
       datasets.push({
-        type: 'line',
-        label: 'Heures planifiées',
-        data: c.plannedWeeks.map((w, i) => ({ x: w, y: c.plannedHeures[i], race: (c.plannedRaces || [])[i] })),
-        borderColor: '#1F77B4',
-        borderDash: [6, 4],
-        toggleGroups: ['planned', 'heures'],
-        borderWidth: 2,
-        pointStyle: 'circle',
-        pointRadius: 4,
-        pointBackgroundColor: 'transparent',
-        yAxisID: 'y2',
+        type: 'line', label: 'Moyenne', data: [{ x: weeks[0], y: avg }, { x: weeks[weeks.length - 1], y: avg }],
+        borderColor: '#d4d4d8', borderDash: [3, 4], borderWidth: 1.5, pointRadius: 0, pointHitRadius: 0, order: 0,
       });
     }
-
-    charts.cap = new Chart(el.getContext('2d'), {
+    document.getElementById(`${sport}-key`).innerHTML = `
+      <span><i style="background:${cfg.color}"></i>Réalisé</span>
+      ${planBy.size ? `<span><i class="outline" style="--c:${cfg.color}"></i>Planifié</span>` : ''}
+      ${avg > 0 ? '<span><i class="dash"></i>Moyenne</span>' : ''}`;
+    charts[sport] = new Chart(document.getElementById(cfg.canvas).getContext('2d'), {
       data: { datasets },
       options: {
         responsive: true,
         maintainAspectRatio: false,
         interaction: { mode: 'x', intersect: false },
         plugins: {
-          legend: { labels: { color: '#d4d4d8' } },
           tooltip: {
+            filter: (ctx) => ctx.dataset.type === 'bar' && ctx.raw.y != null,
             callbacks: {
-              label: (ctx) => {
-                if (ctx.dataset.label === 'D+ (m)') return `D+ : ${Math.round(ctx.raw.dplus || 0)} m`;
-                if (ctx.dataset.label === 'Km') return `Km : ${ctx.raw.y.toFixed(1)}`;
-                if (ctx.dataset.label === 'Heures planifiées' && ctx.raw.race) {
-                  return [`Heures planifiées : ${fmtHours(ctx.raw.y)}`, `🏁 ${ctx.raw.race}`];
-                }
-                if (ctx.dataset.label === 'Heures' || ctx.dataset.label === 'Heures planifiées') return `${ctx.dataset.label} : ${fmtHours(ctx.raw.y)}`;
-                return `${ctx.dataset.label} : ${ctx.raw.y.toFixed(2)}`;
-              },
+              title: (items) => (items.length ? weekTitle(items[0].raw.x) : ''),
+              label: (ctx) => `${ctx.dataset.isPlanned ? 'Planifié' : 'Réalisé'} : ${fmt(ctx.raw.y)}`,
+              footer: (items) => (items.length && raceBy.get(items[0].raw.x) ? `🏁 ${raceBy.get(items[0].raw.x)}` : ''),
             },
           },
         },
-        scales: {
-          x: baseTimeScale({ time: { unit: 'week', tooltipFormat: 'dd/MM/yyyy' } }),
-          y: { stacked: true, position: 'left', title: { display: true, text: `Km / D+ (÷${c.dplusScale})`, color: '#8b8d98' }, ticks: { color: '#8b8d98' }, grid: { color: 'rgba(255,255,255,0.06)' }, afterFit(s) { s.width = 70; } },
-          y2: { display: false, position: 'right', title: { display: false, text: 'Heures' } },
-        },
+        scales: weekScales(data, metric === 'heures' ? (v) => `${String(v).replace('.', ',')}h` : null),
       },
     });
-    setupSeriesToggles('cap', 'cap-toggles', CAP_TOGGLE_GROUPS, 'dash.capHidden');
   }
 
   // ------------------------------------------------------------
-  // Graphique 3 — Vélo (km / D+ / heures / kJ)
+  // Charge hebdomadaire : Foster (avec la zone ACWR 1,0 à 1,3 en charge) ou TRIMP
   // ------------------------------------------------------------
-  function renderBikeChart(data) {
-    destroyChart('bike');
-    const el = document.getElementById('chart-bike');
-    const empty = document.getElementById('bike-empty');
-    const c = data.bikeChart;
-    if (!c.weeks.length) {
-      el.style.display = 'none';
-      empty.style.display = 'block';
-      setupSeriesToggles('bike', 'bike-toggles', [], 'dash.bikeHidden');
-      return;
+  const LOAD_COLOR = '#19b3ff';
+  let loadMode = localStorage.getItem('dash.loadMode') === 'trimp' ? 'trimp' : 'foster';
+  let selectedWeek = null; // semaine détaillée sous le graphique (null = semaine en cours)
+
+  /** Une ligne par semaine : réalisé, total prévu, charge chronique et ACWR (Foster seulement). */
+  function loadRows(data) {
+    const current = data.meta.pastEnd ? null : mondayOf(refDate(data));
+    const isFuture = (w) => current != null && w > current;
+    const c = data.acwrChart;
+    const wl = c.weeklyLoad;
+    if (loadMode === 'trimp') {
+      const t = data.trimpChart;
+      const by = new Map(t.weeks.map((w, i) => [w, { real: t.trimp[i] || 0, rest: t.plannedTrimp[i] || 0 }]));
+      return weeksBetween(t.weeks[0], t.weeks[t.weeks.length - 1]).map((week) => ({ week, real: 0, rest: 0, ...by.get(week), isFuture: isFuture(week), isCurrent: week === current }));
     }
-    el.style.display = 'block';
-    empty.style.display = 'none';
-
-    const datasets = [
-      {
-        type: 'bar',
-        label: 'Km',
-        data: c.weeks.map((w, i) => ({ x: w, y: c.km[i] })),
-        backgroundColor: '#4A90D9',
-        stack: 'bike',
-        toggleGroups: ['km'],
-        yAxisID: 'y',
-      },
-      {
-        type: 'bar',
-        label: 'D+ (m)',
-        data: c.weeks.map((w, i) => ({ x: w, y: c.dplusScaled[i], dplus: c.dplus[i] })),
-        backgroundColor: '#2C5F8A',
-        stack: 'bike',
-        toggleGroups: ['dplus'],
-        yAxisID: 'y',
-      },
-      {
-        type: 'line',
-        label: 'Heures',
-        data: c.weeks.map((w, i) => ({ x: w, y: c.heures[i] })),
-        borderColor: '#F5A623',
-        borderWidth: 3,
-        pointRadius: 3,
-        yAxisID: 'y2',
-        toggleGroups: ['heures'],
-      },
-      {
-        type: 'line',
-        label: 'kJ',
-        data: c.weeks.map((w, i) => ({ x: w, y: c.kj[i] })),
-        borderColor: '#7B2D8E',
-        borderDash: [3, 3],
-        toggleGroups: ['kj'],
-        borderWidth: 3,
-        pointRadius: 3,
-        yAxisID: 'y3',
-      },
-    ];
-
-    if (c.plannedWeeks.length) {
-      datasets.push({
-        type: 'line',
-        label: 'Heures planifiées',
-        data: c.plannedWeeks.map((w, i) => ({ x: w, y: c.plannedHeures[i], race: (c.plannedRaces || [])[i] })),
-        borderColor: '#F5A623',
-        borderDash: [6, 4],
-        toggleGroups: ['planned', 'heures'],
-        borderWidth: 2,
-        pointStyle: 'circle',
-        pointRadius: 4,
-        pointBackgroundColor: 'transparent',
-        yAxisID: 'y2',
-      });
-      if ((c.plannedKj || []).some((v) => v > 0)) {
-        datasets.push({
-          type: 'line',
-          label: 'kJ planifiés',
-          data: c.plannedWeeks.map((w, i) => ({ x: w, y: c.plannedKj[i] })),
-          borderColor: '#7B2D8E',
-          borderDash: [6, 4],
-          toggleGroups: ['planned', 'kj'],
-          borderWidth: 2,
-          pointStyle: 'circle',
-          pointRadius: 4,
-          pointBackgroundColor: 'transparent',
-          yAxisID: 'y3',
-        });
+    const load = new Map(wl.weeks.map((w, i) => [w, { real: wl.real[i] || 0, rest: wl.planned[i] || 0 }]));
+    const past = new Map(c.weeks.map((w, i) => [w, { chronic: c.chronicLoad4w[i], acwr: c.acwr[i] }]));
+    const next = new Map(c.forecast.weeks.map((w, i) => [w, { chronic: c.forecast.chronicLoad4w[i], acwr: c.forecast.acwr[i] }]));
+    const races = new Map(c.raceMarkers.map((r) => [r.week, r.name]));
+    return weeksBetween(wl.weeks[0], wl.weeks[wl.weeks.length - 1]).map((week) => {
+      const row = { week, real: 0, rest: 0, ...load.get(week), ...(isFuture(week) ? next.get(week) : past.get(week)), race: races.get(week), isFuture: isFuture(week), isCurrent: week === current };
+      if (row.isCurrent) {
+        // Semaine en cours : réalisé + reste du plan, rapporté à la charge chronique du jour.
+        row.chronic = c.currentChronicLoad;
+        row.acwr = row.chronic > 0 ? (row.real + row.rest) / row.chronic : null;
       }
-    }
+      return row;
+    });
+  }
 
-    charts.bike = new Chart(el.getContext('2d'), {
+  function renderWeekDetail(rows) {
+    const el = document.getElementById('week-detail');
+    const row = rows.find((r) => r.week === selectedWeek) || rows.find((r) => r.isCurrent) || rows[rows.length - 1];
+    if (!el || !row) return row;
+    const cell = (value, label) => `<div><strong>${value}</strong><span>${label}</span></div>`;
+    const cells = [];
+    if (!row.isFuture) cells.push(cell(fmtInt(row.real), 'réalisé'));
+    if (row.isFuture || row.rest > 0) cells.push(cell(fmtInt(row.rest), row.isFuture ? 'prévu' : 'encore prévu'));
+    if (loadMode === 'foster') {
+      if (cells.length < 2) cells.push(cell(row.chronic > 0 ? fmtInt(row.chronic) : '–', 'chronique'));
+      cells.push(cell(AcwrGauge.fmt(row.acwr), row.isFuture || row.isCurrent ? 'ACWR prévu' : 'ACWR'));
+    }
+    el.innerHTML = `<div class="card-top"><h4 class="field-sub">${weekTitle(row.week)}</h4><span class="caption">${row.race ? `🏁 ${escapeHtml(row.race)}` : `${matchMedia('(hover: hover)').matches ? 'clique sur' : 'touche'} une barre pour changer`}</span></div><div class="week-cells">${cells.join('')}</div>`;
+    return row;
+  }
+
+  function renderLoadChart(data) {
+    destroyChart('load');
+    const hasData = loadMode === 'trimp' ? data.trimpChart.weeks.length : data.acwrChart.weeklyLoad.weeks.length;
+    if (!hasData) return;
+    const rows = loadRows(data);
+    const barColors = () => {
+      const on = renderWeekDetail(rows);
+      return rows.map((r) => (r === on ? LOAD_COLOR : hexToRgba(LOAD_COLOR, 0.72)));
+    };
+    const planned = rows.map((r) => ({ x: r.week, y: r.rest > 0 ? r.real + r.rest : null }));
+    const datasets = realAndPlanned(rows.map((r) => ({ x: r.week, y: r.real || null })), planned, LOAD_COLOR, 'Charge');
+    datasets[0].backgroundColor = barColors();
+    if (!planned.some((p) => p.y != null)) datasets.pop();
+    const hasBand = loadMode === 'foster' && rows.some((r) => r.chronic > 0);
+    if (hasBand) {
+      const edge = (factor) => rows.map((r) => ({ x: r.week, y: r.chronic > 0 ? r.chronic * factor : null }));
+      const line = { type: 'line', borderWidth: 0, pointRadius: 0, pointHitRadius: 0, tension: 0.3, order: 5 };
+      datasets.push({ ...line, label: '', data: edge(1.0) });
+      datasets.push({ ...line, label: '', data: edge(1.3), backgroundColor: 'rgba(31,224,116,0.2)', fill: '-1' });
+    }
+    document.getElementById('load-key').innerHTML = `
+      <span><i style="background:${LOAD_COLOR}"></i>Réalisé</span>
+      ${datasets.some((d) => d.isPlanned) ? `<span><i class="outline" style="--c:${LOAD_COLOR}"></i>Planifié</span>` : ''}
+      ${hasBand ? '<span><i style="background:rgba(31,224,116,0.35)"></i>Zone ACWR 1,0 à 1,3</span>' : ''}`;
+    const chart = new Chart(document.getElementById('chart-load').getContext('2d'), {
       data: { datasets },
       options: {
         responsive: true,
         maintainAspectRatio: false,
         interaction: { mode: 'x', intersect: false },
+        onClick: (e) => {
+          const hit = chart.getElementsAtEventForMode(e, 'nearest', { axis: 'x', intersect: false }, true).find((h) => h.datasetIndex === 0 || chart.data.datasets[h.datasetIndex].isPlanned);
+          if (!hit) return;
+          selectedWeek = rows[hit.index].week;
+          chart.data.datasets[0].backgroundColor = barColors();
+          chart.update('none');
+        },
         plugins: {
-          legend: { labels: { color: '#d4d4d8' } },
           tooltip: {
+            enabled: window.matchMedia('(hover: hover)').matches, // au doigt, le détail est sous le graphique
+            filter: (ctx) => ctx.dataset.type === 'bar' && ctx.raw.y != null,
             callbacks: {
-              label: (ctx) => {
-                if (ctx.dataset.label === 'D+ (m)') return `D+ : ${Math.round(ctx.raw.dplus || 0)} m`;
-                if (ctx.dataset.label === 'Km') return `Km : ${ctx.raw.y.toFixed(1)}`;
-                if (ctx.dataset.label === 'Heures planifiées' && ctx.raw.race) {
-                  return [`Heures planifiées : ${fmtHours(ctx.raw.y)}`, `🏁 ${ctx.raw.race}`];
-                }
-                if (ctx.dataset.label === 'Heures' || ctx.dataset.label === 'Heures planifiées') return `${ctx.dataset.label} : ${fmtHours(ctx.raw.y)}`;
-                if (ctx.dataset.label === 'kJ' || ctx.dataset.label === 'kJ planifiés') return `${ctx.dataset.label} : ${Math.round(ctx.raw.y)}`;
-                return `${ctx.dataset.label} : ${ctx.raw.y.toFixed(1)}`;
+              title: (items) => (items.length ? weekTitle(items[0].raw.x) : ''),
+              label: (ctx) => (ctx.dataset.isPlanned ? `Réalisé + prévu : ${fmtInt(ctx.raw.y)}` : `Réalisé : ${fmtInt(ctx.raw.y)}`),
+              footer: (items) => {
+                const r = items.length && rows[items[0].dataIndex];
+                return r && AcwrGauge.has(r.acwr) ? `ACWR ${AcwrGauge.fmt(r.acwr)}${r.race ? ` · 🏁 ${r.race}` : ''}` : '';
               },
             },
           },
         },
-        scales: {
-          x: baseTimeScale({ time: { unit: 'week', tooltipFormat: 'dd/MM/yyyy' } }),
-          y: { stacked: true, position: 'left', title: { display: true, text: `Km / D+ (÷${c.dplusScale})`, color: '#8b8d98' }, ticks: { color: '#8b8d98' }, grid: { color: 'rgba(255,255,255,0.06)' }, afterFit(s) { s.width = 70; } },
-          y2: { display: false, position: 'right', title: { display: false, text: 'Heures' } },
-          y3: { display: false, position: 'right', title: { display: false, text: 'kJ' } },
-        },
+        scales: weekScales(data),
       },
     });
-    setupSeriesToggles('bike', 'bike-toggles', BIKE_TOGGLE_GROUPS, 'dash.bikeHidden');
-  }
-
-  // ------------------------------------------------------------
-  // Graphique — TRIMP hebdomadaire (2e mesure de charge, complément du Foster/sRPE) + planifié
-  // ------------------------------------------------------------
-  function renderTrimpChart(data) {
-    destroyChart('trimp');
-    const c = data.trimpChart;
-    const el = document.getElementById('chart-trimp');
-    const datasets = [
-      {
-        type: 'bar',
-        label: 'TRIMP',
-        data: c.weeks.map((w, i) => ({ x: w, y: c.trimp[i] })),
-        backgroundColor: '#a78bfa',
-      },
-    ];
-    if (c.plannedTrimp.some((v) => v != null)) {
-      datasets.push({
-        type: 'bar',
-        label: 'TRIMP planifié (estimé)',
-        data: c.weeks.map((w, i) => ({ x: w, y: c.plannedTrimp[i] })),
-        backgroundColor: 'rgba(167,139,250,0.35)',
-      });
-    }
-    charts.trimp = new Chart(el.getContext('2d'), {
-      data: { datasets },
-      options: {
-        responsive: true,
-        maintainAspectRatio: false,
-        plugins: {
-          legend: { labels: { color: '#d4d4d8' } },
-          tooltip: { callbacks: { label: (ctx) => (ctx.raw.y != null ? `${ctx.dataset.label} : ${Math.round(ctx.raw.y)}` : null) } },
-        },
-        scales: {
-          x: baseTimeScale({ time: { unit: 'week', tooltipFormat: 'dd/MM/yyyy' } }),
-          y: { title: { display: true, text: 'TRIMP / semaine', color: '#8b8d98' }, ticks: { color: '#8b8d98' }, grid: { color: 'rgba(255,255,255,0.06)' }, afterFit(s) { s.width = 70; } },
-        },
-      },
-    });
+    charts.load = chart;
   }
 
   // ------------------------------------------------------------
@@ -669,7 +620,7 @@
     const cap = document.getElementById('hrzone-caption');
     if (cap) cap.textContent = plannedCaption(planned);
     const draw = () =>
-      drawStackedZoneChart('hrZone', 'chart-hrzone', c.weeks, c.zoneIds, zoneLabelsFor(c.zoneIds, c.zoneBounds, 'bpm'), HR_ZONE_COLORS, c.rows, hrZoneSelection, null, null, planned);
+      drawStackedZoneChart('hrZone', 'chart-hrzone', c.weeks, c.zoneIds, zoneLabelsFor(c.zoneIds, c.zoneBounds, 'bpm'), HR_ZONE_COLORS, c.rows, hrZoneSelection, null, null, planned, { xRange: xLimits(data, true) });
     if (!hrZoneSelection) {
       // Par défaut : vélo et CAP/trail uniquement (les autres sports restent cochables).
       const defaults = sports.filter((s) => HR_DEFAULT_SPORTS.includes(s));
@@ -742,7 +693,7 @@
    * claires au-dessus du réalisé (la semaine en cours cumule donc réalisé + reste à faire).
    */
   function drawStackedZoneChart(chartKey, canvasId, weeks, zoneIds, zoneLabels, colors, rows, selected, refs, formatRef, planned, opts) {
-    const { extraFooter, afterLabel, compact } = typeof opts === 'function' ? { extraFooter: opts } : opts || {};
+    const { extraFooter, afterLabel, compact, xRange } = typeof opts === 'function' ? { extraFooter: opts } : opts || {};
     destroyChart(chartKey);
     const el = document.getElementById(canvasId);
     if (!el) return;
@@ -866,7 +817,7 @@
           refChanges: refs && formatRef ? { changes: refs.changes.map((c) => ({ date: c.date, label: `${formatRef(c.from)} → ${formatRef(c.to)}` })) } : null,
         },
         scales: {
-          x: baseTimeScale({ time: { unit: 'week', tooltipFormat: 'dd/MM/yyyy' } }),
+          x: baseTimeScale({ time: { unit: 'week', isoWeekday: 1, tooltipFormat: 'dd/MM/yyyy' }, offset: false, ...(xRange || {}) }),
           y: { stacked: true, title: { display: true, text: 'Heures / semaine', color: '#8b8d98' }, ticks: { color: '#8b8d98' }, grid: { color: 'rgba(255,255,255,0.06)' }, afterFit(s) { s.width = 70; } },
         },
       },
@@ -1008,12 +959,12 @@
       // --- CAP seule : ancien graphique "zones d'allure"
       draw = () =>
         drawStackedZoneChart('combinedZone', 'chart-combined', pace.weeks, pace.zoneIds, paceZoneLabels(pace), PACE_ZONE_COLORS,
-          paceSrc.rows, runSubSelection, paceSrc.refs, (sec) => `seuil ${fmtSecPerKm(sec)}/km`, pace.planned, { compact: true });
+          paceSrc.rows, runSubSelection, paceSrc.refs, (sec) => `seuil ${fmtSecPerKm(sec)}/km`, pace.planned, { compact: true, xRange: xLimits(data, true) });
     } else if (withBike && !withRun) {
       // --- Vélo seul : ancien graphique "zones de puissance — Vélo"
       draw = () =>
         drawStackedZoneChart('combinedZone', 'chart-combined', bike.weeks, bike.zoneIds, pctZoneLabels(bike.zoneIds, bike.pctBounds || [75, 90, 100], 'FTP'), PACE_ZONE_COLORS,
-          bike.rows, bikeSubSelection, bike.refs, (w) => `FTP ${w} W`, bike.planned, { compact: true });
+          bike.rows, bikeSubSelection, bike.refs, (w) => `FTP ${w} W`, bike.planned, { compact: true, xRange: xLimits(data, true) });
     } else {
       // --- CAP + Vélo cumulés
       const tag = (list, sport, sub) => (list || []).filter((r) => sub.has(r.sport)).map((r) => ({ ...r, sport }));
@@ -1037,7 +988,7 @@
       };
       draw = () =>
         drawStackedZoneChart('combinedZone', 'chart-combined', weeks, COMBINED_ZONE_IDS, COMBINED_ZONE_IDS, PACE_ZONE_COLORS,
-          rows, new Set(['CAP', 'Vélo']), null, null, { rows: plannedRows }, { afterLabel, compact: true });
+          rows, new Set(['CAP', 'Vélo']), null, null, { rows: plannedRows }, { afterLabel, compact: true, xRange: xLimits(data, true) });
     }
     caption.textContent = data.meta.pastEnd ? '' : 'Barres claires : séances planifiées.';
     draw();
@@ -1046,312 +997,106 @@
   // ------------------------------------------------------------
   // Graphiques — Efficiency Factor hebdomadaire (Vélo : puissance/FC, CAP : GAP/FC)
   // ------------------------------------------------------------
+  /** Une unité à la fois : m/s par bpm en course à pied, W par bpm à vélo. */
+  const EF = {
+    run: { label: 'Course à pied', color: '#ff8a3d', digits: 4, unit: 'm/s/bpm' },
+    bike: { label: 'Vélo', color: '#7c6cff', digits: 2, unit: 'W/bpm' },
+  };
+  let efSport = localStorage.getItem('dash.efSport') === 'bike' ? 'bike' : 'run';
+
   function renderEfficiencyChart(data) {
     destroyChart('ef');
     const c = data.efficiencyChart;
     const el = document.getElementById('chart-ef');
     if (!el) return;
-    // Un seul graphique, deux axes : unités différentes (W/bpm pour le vélo, m/s/bpm pour la CAP).
+    const available = Object.keys(EF).filter((k) => c[k].some((v) => v != null));
+    const sport = available.includes(efSport) ? efSport : available[0];
+    setVisible('ef-wrap', Boolean(sport));
+    setVisible('ef-empty', !sport);
+    const seg = document.getElementById('ef-sport');
+    seg.style.display = available.length > 1 ? '' : 'none';
+    seg.querySelectorAll('button').forEach((b) => b.classList.toggle('active', b.dataset.key === sport));
+    if (!sport) return;
+    const { label, color, digits, unit } = EF[sport];
+    const fmt = (v) => Number(v).toFixed(digits).replace('.', ',');
     charts.ef = new Chart(el.getContext('2d'), {
       type: 'line',
-      data: {
-        datasets: [
-          {
-            label: 'EF Vélo (puissance / FC)',
-            data: c.weeks.map((w, i) => ({ x: w, y: c.bike[i] })),
-            borderColor: '#60a5fa',
-            backgroundColor: '#60a5fa',
-            borderWidth: 2.5,
-            pointRadius: 3,
-            spanGaps: true,
-            yAxisID: 'yBike',
-          },
-          {
-            label: 'EF CAP (VAP / FC)',
-            data: c.weeks.map((w, i) => ({ x: w, y: c.run[i] })),
-            borderColor: '#ff6b35',
-            backgroundColor: '#ff6b35',
-            borderWidth: 2.5,
-            pointRadius: 3,
-            spanGaps: true,
-            yAxisID: 'yRun',
-          },
-        ],
-      },
+      data: { datasets: [{ label, data: c.weeks.map((w, i) => ({ x: w, y: c[sport][i] })), borderColor: color, backgroundColor: color, borderWidth: 2.5, pointRadius: 3, spanGaps: true }] },
       options: {
         responsive: true,
         maintainAspectRatio: false,
         interaction: { mode: 'index', intersect: false },
-        plugins: {
-          legend: { labels: { color: '#d4d4d8' } },
-          tooltip: {
-            callbacks: {
-              label: (ctx) => {
-                if (ctx.raw.y == null) return null;
-                return ctx.dataset.yAxisID === 'yBike'
-                  ? `${ctx.dataset.label} : ${ctx.raw.y.toFixed(2)} W/bpm`
-                  : `${ctx.dataset.label} : ${ctx.raw.y.toFixed(3)} m/s/bpm`;
-              },
-            },
-          },
-        },
+        plugins: { tooltip: { callbacks: { title: (items) => (items.length ? weekTitle(items[0].raw.x) : ''), label: (ctx) => (ctx.raw.y == null ? null : `${label} : ${fmt(ctx.raw.y)} ${unit}`) } } },
         scales: {
-          x: baseTimeScale({ time: { unit: 'week', tooltipFormat: 'dd/MM/yyyy' } }),
-          yBike: {
-            position: 'left',
-            title: { display: true, text: 'Vélo — W / bpm', color: '#60a5fa' },
-            ticks: { color: '#8b8d98' },
-            grid: { color: 'rgba(255,255,255,0.06)' },
-            afterFit(s) { s.width = 70; },
-          },
-          yRun: {
-            position: 'right',
-            title: { display: true, text: 'CAP — m/s / bpm', color: '#ff6b35' },
-            ticks: { color: '#8b8d98', callback: (v) => Number(v).toFixed(3) },
-            grid: { drawOnChartArea: false },
-            afterFit(s) { s.width = 70; },
-          },
+          x: baseTimeScale({ time: { unit: 'week', isoWeekday: 1, tooltipFormat: 'dd/MM/yyyy' }, ...xLimits(data, true) }),
+          y: { ticks: { color: '#8b8d98', maxTicksLimit: 5, callback: fmt }, grid: { color: gridColor }, border: { display: false } },
         },
       },
     });
   }
 
   // ------------------------------------------------------------
-  // Graphique — HRV + FC de repos quotidiennes, moyenne mobile 7j + analyse de tendance descriptive
+  // Graphiques — VFC et FC de repos quotidiennes : un graphique chacun, avec la norme sur 60 jours
   // ------------------------------------------------------------
+  const WELLNESS = {
+    hrv: { canvas: 'chart-hrv', field: 'hrv', roll: 'hrvRoll7', label: 'VFC', unit: 'ms', color: '#7c6cff' },
+    rhr: { canvas: 'chart-rhr', field: 'rhr', roll: 'rhrRoll7', label: 'FC repos', unit: 'bpm', color: '#ff3b5c' },
+  };
+
   function wellnessTrendPill(trend) {
     if (!trend) return '';
     const cls = { hrvDown: 'pill-orange', rhrUp: 'pill-orange', both: 'pill-red', returning: 'pill-green', normal: 'pill-green' }[trend.status] || 'pill-orange';
     return `<span class="pill ${cls}">${escapeHtml(trend.message)}</span>`;
   }
 
-  function renderWellnessChart(data) {
-    destroyChart('wellness');
+  function wellnessCard(key, title) {
+    return `
+      <div class="card" id="${key}-card">
+        <div class="card-top"><h3 class="card-title">${title}</h3><span class="caption" id="${key}-norm"></span></div>
+        <div class="big-stat" id="${key}-stat"></div>
+        <div class="chart-wrap chart-short"><canvas id="${WELLNESS[key].canvas}"></canvas></div>
+        <div class="chart-key"><span><i class="dot" style="background:${WELLNESS[key].color}"></i>Jour</span><span><i class="line" style="background:${WELLNESS[key].color}"></i>Moyenne 7 j</span><span><i style="background:rgba(127,140,150,0.35)"></i>Norme 60 j</span></div>
+      </div>`;
+  }
+
+  function renderWellnessChart(data, key) {
+    destroyChart(key);
     const c = data.wellnessChart;
-    const wrap = document.getElementById('wellness-wrap');
-    const empty = document.getElementById('wellness-empty');
-    const caption = document.getElementById('wellness-caption');
-
-    if (!c.dates.length) {
-      wrap.style.display = 'none';
-      empty.style.display = 'block';
-      caption.innerHTML = '';
-      return;
+    const { canvas, field, roll, label, unit, color } = WELLNESS[key];
+    const has = c.dates.length > 0 && c[field].some((v) => v != null);
+    setVisible(`${key}-card`, has);
+    if (!has) return;
+    const latest = data.todayKpis && data.todayKpis.wellness && data.todayKpis.wellness[key];
+    const base = latest && latest.baseline;
+    if (latest) {
+      document.getElementById(`${key}-stat`).innerHTML = `${Math.round(latest.value)} <small>${unit}${latest.zone ? ` · ${latest.zone.label.toLowerCase()}` : ''} · moyenne 7 j ${Math.round(latest.avg7)}</small>`;
     }
-    wrap.style.display = 'block';
-    empty.style.display = 'none';
-    caption.innerHTML = wellnessTrendPill(c.trend);
-
+    if (base) document.getElementById(`${key}-norm`).textContent = `norme ${Math.round(base.mean - base.sd)} à ${Math.round(base.mean + base.sd)}`;
     const datasets = [
-      {
-        type: 'line',
-        label: 'VFC',
-        data: c.dates.map((d, i) => ({ x: d, y: c.hrv[i] })),
-        borderColor: 'rgba(74,144,217,0.5)',
-        backgroundColor: 'rgba(74,144,217,0.5)',
-        pointRadius: 2,
-        borderWidth: 0,
-        showLine: false,
-        spanGaps: false,
-        yAxisID: 'yHrv',
-      },
-      {
-        type: 'line',
-        label: 'VFC (moy. 7j)',
-        data: c.dates.map((d, i) => ({ x: d, y: c.hrvRoll7[i] })),
-        borderColor: '#4a90d9',
-        borderWidth: 3,
-        pointRadius: 0,
-        spanGaps: true,
-        yAxisID: 'yHrv',
-      },
-      {
-        type: 'line',
-        label: 'FC repos',
-        data: c.dates.map((d, i) => ({ x: d, y: c.rhr[i] })),
-        borderColor: 'rgba(239,87,87,0.5)',
-        backgroundColor: 'rgba(239,87,87,0.5)',
-        pointRadius: 2,
-        borderWidth: 0,
-        showLine: false,
-        spanGaps: false,
-        yAxisID: 'yRhr',
-      },
-      {
-        type: 'line',
-        label: 'FC repos (moy. 7j)',
-        data: c.dates.map((d, i) => ({ x: d, y: c.rhrRoll7[i] })),
-        borderColor: '#ef5757',
-        borderWidth: 3,
-        pointRadius: 0,
-        spanGaps: true,
-        yAxisID: 'yRhr',
-      },
+      { type: 'line', label, data: c.dates.map((d, i) => ({ x: d, y: c[field][i] })), backgroundColor: hexToRgba(color, 0.5), borderColor: hexToRgba(color, 0.5), pointRadius: 2, showLine: false, order: 2 },
+      { type: 'line', label: `${label} (moy. 7 j)`, data: c.dates.map((d, i) => ({ x: d, y: c[roll][i] })), borderColor: color, borderWidth: 2.5, pointRadius: 0, spanGaps: true, order: 1 },
     ];
-
-    charts.wellness = new Chart(document.getElementById('chart-wellness').getContext('2d'), {
+    if (base) {
+      const ends = [c.dates[0], c.dates[c.dates.length - 1]];
+      const edge = { type: 'line', label: '', borderWidth: 0, pointRadius: 0, pointHitRadius: 0, order: 5 };
+      datasets.push({ ...edge, data: ends.map((x) => ({ x, y: base.mean - base.sd })) });
+      datasets.push({ ...edge, data: ends.map((x) => ({ x, y: base.mean + base.sd })), backgroundColor: 'rgba(127,140,150,0.18)', fill: '-1' });
+    }
+    charts[key] = new Chart(document.getElementById(canvas).getContext('2d'), {
       data: { datasets },
       options: {
         responsive: true,
         maintainAspectRatio: false,
-        interaction: { mode: 'index', intersect: false },
-        plugins: { legend: { labels: { color: '#d4d4d8' } } },
-        scales: {
-          x: baseTimeScale(),
-          yHrv: { position: 'left', title: { display: true, text: 'VFC (ms)', color: '#8b8d98' }, ticks: { color: '#8b8d98' }, grid: { color: 'rgba(255,255,255,0.06)' }, afterFit(s) { s.width = 70; } },
-          yRhr: { position: 'right', title: { display: true, text: 'FC repos (bpm)', color: '#8b8d98' }, ticks: { color: '#8b8d98' }, grid: { drawOnChartArea: false }, afterFit(s) { s.width = 70; } },
-        },
-      },
-    });
-  }
-
-  // ------------------------------------------------------------
-  // Graphique 4 — ACWR
-  // ------------------------------------------------------------
-  function renderAcwrChart(data) {
-    destroyChart('acwr');
-    const el = document.getElementById('chart-acwr');
-    const c = data.acwrChart;
-
-    // Zone verte étendue à toutes les semaines (historique + prévisionnel)
-    const allBandWeeks = [...new Set([...c.weeks, ...c.forecast.weeks])].sort();
-    const bandBottom = allBandWeeks.length
-      ? { type: 'line', label: '', data: allBandWeeks.map((w) => ({ x: w, y: 1.0 })), borderColor: '#666', borderDash: [4, 4], borderWidth: 1, pointRadius: 0, order: 10 }
-      : null;
-    const bandTop = allBandWeeks.length
-      ? {
-          type: 'line',
-          label: 'Zone 1,0 – 1,3',
-          data: allBandWeeks.map((w) => ({ x: w, y: 1.3 })),
-          borderColor: '#666',
-          borderDash: [4, 4],
-          borderWidth: 1,
-          pointRadius: 0,
-          backgroundColor: 'rgba(53,196,111,0.12)',
-          fill: '-1',
-          order: 10,
-        }
-      : null;
-
-    const datasets = [];
-
-    const wl = c.weeklyLoad || { weeks: [], real: [], planned: [], plannedTotal: [], currentWeek: null };
-    // Échelle des barres réduite (axe étiré) pour qu'elles restent en arrière-plan sans écraser la ligne ACWR.
-    const maxStack = wl.weeks.length ? Math.max(...wl.weeks.map((w, i) => (wl.real[i] || 0) + (wl.planned[i] || 0))) : 0;
-    if (wl.weeks.length) {
-      datasets.push({
-        type: 'bar',
-        label: 'Charge réelle',
-        data: wl.weeks.map((w, i) => ({ x: w, y: wl.real[i] })),
-        backgroundColor: 'rgba(53,196,111,0.55)',
-        stack: 'weeklyLoad',
-        yAxisID: 'yLoad',
-        order: -1,
-      });
-      datasets.push({
-        type: 'bar',
-        label: 'Charge planifiée',
-        data: wl.weeks.map((w, i) => ({ x: w, y: wl.planned[i] })),
-        backgroundColor: 'rgba(245,166,35,0.45)',
-        stack: 'weeklyLoad',
-        yAxisID: 'yLoad',
-        order: -1,
-      });
-    }
-
-    if (bandBottom) datasets.push(bandBottom);
-    if (bandTop) datasets.push(bandTop);
-
-    datasets.push({
-      type: 'line',
-      label: 'ACWR',
-      data: c.weeks.map((w, i) => ({ x: w, y: c.acwr[i] })),
-      borderColor: '#4a90d9',
-      borderWidth: 3,
-      pointRadius: 3,
-      spanGaps: true,
-      yAxisID: 'y',
-    });
-
-    if (c.forecast.weeks.length) {
-      datasets.push({
-        type: 'line',
-        label: 'ACWR prévisionnel',
-        data: c.forecast.weeks.map((w, i) => ({ x: w, y: c.forecast.acwr[i] })),
-        borderColor: '#f5a623',
-        borderDash: [6, 4],
-        borderWidth: 2,
-        pointStyle: 'circle',
-        pointRadius: 5,
-        pointBackgroundColor: 'transparent',
-        spanGaps: true,
-      });
-    }
-
-    if (c.raceMarkers.length) {
-      datasets.push({
-        type: 'scatter',
-        label: 'Course',
-        data: c.raceMarkers.map((r) => ({ x: r.week, y: r.acwr, name: r.name })),
-        backgroundColor: '#ef5757',
-        borderColor: '#ef5757',
-        pointStyle: 'star',
-        pointRadius: 9,
-      });
-    }
-
-    charts.acwr = new Chart(el.getContext('2d'), {
-      data: { datasets: data.meta.pastEnd ? datasets.filter((d) => !PLAN_LABELS.has(d.label)) : datasets },
-      options: {
-        responsive: true,
-        maintainAspectRatio: false,
+        interaction: { mode: 'x', intersect: false },
         plugins: {
-          legend: { labels: { color: '#d4d4d8', filter: (item) => item.text !== '' } },
           tooltip: {
-            callbacks: {
-              label: (ctx) => {
-                if (ctx.dataset.label === 'Course') return `Course : ${ctx.raw.name} (ACWR ${ctx.raw.y.toFixed(2)})`;
-                if (ctx.dataset.label === 'Charge réelle' || ctx.dataset.label === 'Charge planifiée') {
-                  return `${ctx.dataset.label} : ${Math.round(ctx.raw.y || 0)}`;
-                }
-                return `${ctx.dataset.label} : ${ctx.raw.y != null ? ctx.raw.y.toFixed(2) : '—'}`;
-              },
-              // Sur la semaine en cours, détaille planifié total / restant / projeté pour suivre
-              // en direct si la trajectoire réelle reste alignée avec ce qui était prévu.
-              afterBody: (items) => {
-                const it = items[0];
-                if (!it || (it.dataset.label !== 'Charge réelle' && it.dataset.label !== 'Charge planifiée')) return [];
-                const week = it.raw.x;
-                if (!wl.currentWeek || week !== wl.currentWeek) return [];
-                const idx = wl.weeks.indexOf(week);
-                if (idx === -1) return [];
-                const real = wl.real[idx] || 0;
-                const remaining = wl.planned[idx] || 0;
-                const total = (wl.plannedTotal && wl.plannedTotal[idx]) || 0;
-                const projected = real + remaining;
-                return [
-                  '',
-                  `Charge planifiée totale (semaine) : ${Math.round(total)}`,
-                  `Charge planifiée restante : ${Math.round(remaining)}`,
-                  `Charge projetée (restante + réelle) : ${Math.round(projected)}`,
-                ];
-              },
-            },
+            filter: (ctx) => ctx.dataset.label !== '' && ctx.raw.y != null,
+            callbacks: { label: (ctx) => `${ctx.dataset.label} : ${Math.round(ctx.raw.y)} ${unit}` },
           },
         },
         scales: {
-          x: baseTimeScale({ time: { unit: 'week', tooltipFormat: 'dd/MM/yyyy' } }),
-          y: { title: { display: true, text: 'ACWR', color: '#8b8d98' }, ticks: { color: '#8b8d98' }, grid: { color: 'rgba(255,255,255,0.06)' }, afterFit(s) { s.width = 70; } },
-          yLoad: {
-            stacked: true,
-            position: 'right',
-            beginAtZero: true,
-            max: maxStack > 0 ? maxStack * 3 : undefined,
-            title: { display: true, text: 'Charge Foster / semaine', color: '#8b8d98' },
-            ticks: { color: '#8b8d98' },
-            grid: { drawOnChartArea: false },
-            afterFit(s) { s.width = 70; },
-          },
+          x: baseTimeScale({ grid: { display: false }, ...xLimits(data, false) }),
+          y: { ticks: { color: '#8b8d98', maxTicksLimit: 5 }, grid: { color: gridColor }, border: { display: false } },
         },
       },
     });
@@ -1361,30 +1106,29 @@
     return String(str ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   }
 
-  function chronicLoadCaption(c) {
-    if (c.currentChronicLoad == null) return '';
-    return `<span class="pill pill-green">Charge chronique ${Math.round(c.currentChronicLoad)}</span>`;
-  }
-
   // ------------------------------------------------------------
-  // Comparateur de périodes (2 à CMP_MAX_PERIODS), filtrable par sport, en camemberts ou en courbes.
-  // Volumes (km, D+, kJ, temps) : répartition par sport. Zones (FC, travail) : répartition par palier.
-  // Évolution : chaque période par rapport à la précédente. % affiché : part dans la période.
+  // Comparateur de périodes : les N dernières semaines face aux N précédentes, ou des dates libres
+  // (2 à CMP_MAX_PERIODS). En barres, camemberts ou courbes. Volumes (km, D+, kJ, temps) : par sport.
+  // Zones (FC, travail) : par palier. Évolution : chaque période par rapport à la précédente.
   // ------------------------------------------------------------
   const CMP_STORAGE_KEY = 'dash.compare';
   const CMP_MAX_PERIODS = 8;
+  const CMP_PRESETS = [['4', '4 sem.'], ['8', '8 sem.'], ['12', '12 sem.'], ['dates', 'Dates…']];
+  const CMP_MODES = [['bars', 'Barres'], ['pie', 'Camemberts'], ['line', 'Courbes']];
   const CMP_METRICS = [
-    { key: 'km', label: 'Km', kind: 'sport', fmt: (v) => `${v.toFixed(v >= 100 ? 0 : 1)} km` },
-    { key: 'dplus', label: 'D+', kind: 'sport', fmt: (v) => `${Math.round(v)} m` },
-    { key: 'kj', label: 'kJ', kind: 'sport', fmt: (v) => `${Math.round(v)} kJ` },
     { key: 'hours', label: 'Temps', kind: 'sport', fmt: (v) => fmtHours(v) },
-    { key: 'hrZones', label: 'Temps en zone FC', kind: 'zone', fmt: (v) => fmtHours(v / 60) },
-    { key: 'workZones', label: 'Temps en zone de travail', kind: 'zone', fmt: (v) => fmtHours(v / 60) },
+    { key: 'km', label: 'Distance', kind: 'sport', fmt: (v) => `${v.toFixed(v >= 100 ? 0 : 1).replace('.', ',')} km` },
+    { key: 'dplus', label: 'D+', kind: 'sport', fmt: (v) => `${fmtInt(v)} m` },
+    { key: 'kj', label: 'kJ', kind: 'sport', fmt: (v) => `${fmtInt(v)} kJ` },
+    { key: 'hrZones', label: 'Temps en zone FC', short: 'FC', kind: 'zone', fmt: (v) => fmtHours(v / 60) },
+    { key: 'workZones', label: 'Temps en zone de travail', short: '', kind: 'zone', fmt: (v) => fmtHours(v / 60) },
   ];
   const CMP_DEFAULT_METRICS = ['km', 'dplus', 'hours', 'hrZones'];
   const SPORT_COLORS = { 'Run / Trail': '#FF6B35', Ride: '#4A90D9' };
+  const SPORT_NAMES = { 'Run / Trail': 'Course', Ride: 'Vélo', WeightTraining: 'Muscu', Swim: 'Natation', Walk: 'Marche', Hike: 'Rando' };
   const EXTRA_SPORT_COLORS = ['#35c46f', '#a78bfa', '#eab308', '#ec4899', '#14b8a6', '#94a3b8', '#f97316', '#0ea5e9'];
-  const PERIOD_COLORS = ['#94a3b8', '#ff6b35', '#60a5fa', '#35c46f', '#a78bfa', '#eab308', '#ec4899', '#14b8a6'];
+  const PERIOD_COLORS = ['#7f8c96', '#ff8a3d', '#1fc46a', '#a78bfa', '#e0b020', '#ec4899', '#14b8a6'];
+  const LAST_PERIOD_COLOR = '#19b3ff';
 
   let cmpData = null; // dernière réponse de /api/dashboard/compare
   let cmpSeq = 0;
@@ -1404,25 +1148,28 @@
     return Math.round((Date.UTC(y2, m2 - 1, d2) - Date.UTC(y1, m1 - 1, d1)) / 86400000);
   }
 
-  const cmpState = (() => {
+  /** Les `n` semaines précédentes puis les `n` dernières, jusqu'à aujourd'hui compris. */
+  function presetPeriods(n) {
     const today = isoDate(new Date());
-    // Par défaut : 28 jours précédents (P1) puis 28 derniers jours (P2).
-    const def = {
-      periods: [{ start: addDays(today, -55), end: addDays(today, -28) }, { start: addDays(today, -27), end: today }],
-      metrics: CMP_DEFAULT_METRICS,
-      sports: null,
-      mode: 'pie',
-    };
+    const len = Number(n) * 7;
+    return [{ start: addDays(today, 1 - 2 * len), end: addDays(today, -len) }, { start: addDays(today, 1 - len), end: today }];
+  }
+
+  const cmpState = (() => {
+    const def = { preset: '4', periods: presetPeriods(4), metrics: CMP_DEFAULT_METRICS, sport: null, mode: 'bars' };
     try {
       const saved = JSON.parse(localStorage.getItem(CMP_STORAGE_KEY) || 'null');
       if (saved && typeof saved === 'object') {
-        // Ancien format à 2 périodes (aStart/aEnd/bStart/bEnd).
-        if (!Array.isArray(saved.periods) && saved.aStart) {
-          saved.periods = [{ start: saved.aStart, end: saved.aEnd }, { start: saved.bStart, end: saved.bEnd }];
+        const out = { ...def, metrics: Array.isArray(saved.metrics) && saved.metrics.length ? saved.metrics : def.metrics };
+        // Réglages d'avant les raccourcis (sans `preset`) : dates figées, remplacées par le raccourci par défaut.
+        if (!CMP_PRESETS.some(([k]) => k === saved.preset)) return out;
+        out.preset = saved.preset;
+        out.sport = saved.sport || null;
+        if (CMP_MODES.some(([k]) => k === saved.mode)) out.mode = saved.mode;
+        if (out.preset !== 'dates') out.periods = presetPeriods(out.preset);
+        else if (Array.isArray(saved.periods) && saved.periods.length >= 2) {
+          out.periods = saved.periods.slice(0, CMP_MAX_PERIODS).map((p) => ({ start: p.start || '', end: p.end || '' }));
         }
-        const out = { ...def, ...saved };
-        if (!Array.isArray(out.periods) || out.periods.length < 2) out.periods = def.periods;
-        out.periods = out.periods.slice(0, CMP_MAX_PERIODS).map((p) => ({ start: p.start || '', end: p.end || '' }));
         return out;
       }
     } catch (e) { /* ignore */ }
@@ -1430,36 +1177,44 @@
   })();
 
   function saveCmpState() {
-    const { periods, metrics, sports, mode } = cmpState;
-    localStorage.setItem(CMP_STORAGE_KEY, JSON.stringify({ periods, metrics, sports, mode }));
+    const { preset, periods, metrics, sport, mode } = cmpState;
+    localStorage.setItem(CMP_STORAGE_KEY, JSON.stringify({ preset, periods, metrics, sport, mode }));
   }
 
-  const periodColor = (i) => PERIOD_COLORS[i % PERIOD_COLORS.length];
+  // La période la plus récente garde toujours la même couleur.
+  const periodColor = (i, n = cmpState.periods.length) => (i === n - 1 ? LAST_PERIOD_COLOR : PERIOD_COLORS[i % PERIOD_COLORS.length]);
   const periodTag = (i) => `<span class="cmp-tag" style="--tag-color:${periodColor(i)}">P${i + 1}</span>`;
+  function periodText(p) {
+    const f = (iso) => new Date(`${iso}T00:00:00`).toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' });
+    return p.start && p.end ? `${f(p.start)} au ${f(p.end)}` : 'dates à compléter';
+  }
 
   function renderCompareCard() {
     return `
-      <div class="card" id="compare-card">
-        <div class="cmp-head">
-          <h3 class="card-title">Comparateur de périodes</h3>
-          <button type="button" class="btn-ghost" id="cmpModeBtn"></button>
+      <div class="cmp" id="compare-card">
+        ${segmented('cmp-preset', 'Périodes comparées', CMP_PRESETS, cmpState.preset)}
+        <div class="card cmp-list" id="cmp-list"></div>
+        <div class="card" id="cmp-dates">
+          <div class="cmp-periods" id="cmp-periods"></div>
+          <div class="cmp-actions">
+            <button type="button" class="btn-ghost" id="cmpAddBtn">+ Ajouter une période</button>
+            <button type="button" id="cmpRunBtn">Comparer</button>
+            <span class="caption" id="cmp-hint" style="display:none;">Dates modifiées : appuie sur « Comparer ».</span>
+          </div>
         </div>
-        <div class="cmp-periods" id="cmp-periods"></div>
-        <div class="cmp-actions">
-          <button type="button" class="btn-ghost" id="cmpAddBtn">+ Ajouter une période</button>
-          <button type="button" id="cmpRunBtn">Comparer</button>
-          <span class="caption" id="cmp-hint" style="display:none;">Périodes modifiées : clique sur « Comparer » pour mettre à jour.</span>
-        </div>
-        <div class="cmp-filter-label">Données</div>
-        <div class="checkbox-group" id="cmp-metrics"></div>
-        <div class="cmp-filter-label">Sports</div>
-        <div class="checkbox-group" id="cmp-sports"></div>
+        <div id="cmp-sports"></div>
         <div id="cmp-results"></div>
+        <details class="cmp-options">
+          <summary>Données et affichage</summary>
+          <div class="checkbox-group" id="cmp-metrics"></div>
+          ${segmented('cmp-mode', 'Affichage', CMP_MODES, cmpState.mode)}
+        </details>
       </div>`;
   }
 
   /** Relit les dates saisies dans l'état (avant ajout / suppression / calcul). */
   function readPeriodInputs() {
+    if (cmpState.preset !== 'dates') return;
     cmpState.periods = cmpState.periods.map((p, i) => {
       const s = document.getElementById(`cmpStart${i}`);
       const e = document.getElementById(`cmpEnd${i}`);
@@ -1470,6 +1225,13 @@
   function renderPeriodInputs() {
     const el = document.getElementById('cmp-periods');
     if (!el) return;
+    const custom = cmpState.preset === 'dates';
+    setVisible('cmp-dates', custom);
+    setVisible('cmp-list', !custom);
+    const n = cmpState.preset;
+    document.getElementById('cmp-list').innerHTML = custom ? '' : [1, 0].map((i) => `
+      <div class="line-row"><i class="line-mark" style="background:${periodColor(i)}"></i>
+        <div class="line-main"><strong>${periodText(cmpState.periods[i])}</strong><span>${i ? `${n} dernières semaines` : `${n} semaines d'avant`}</span></div></div>`).join('');
     const canRemove = cmpState.periods.length > 2;
     el.innerHTML = cmpState.periods
       .map(
@@ -1486,8 +1248,9 @@
       btn.addEventListener('click', () => {
         readPeriodInputs();
         const idx = Number(btn.dataset.idx);
+        // Le résultat déjà calculé reste valable sans elle, s'il correspond aux périodes affichées.
+        if (cmpData && cmpData.periods.length === cmpState.periods.length) cmpData.periods.splice(idx, 1);
         cmpState.periods.splice(idx, 1);
-        if (cmpData) cmpData.periods.splice(idx, 1); // le résultat déjà calculé reste valable sans elle
         saveCmpState();
         renderPeriodInputs();
         renderCompareResults();
@@ -1560,16 +1323,10 @@
 
   const sharePct = (v, t) => (t > 0 ? Math.round((v / t) * 100) : 0);
 
-  function updateModeButton() {
-    const btn = document.getElementById('cmpModeBtn');
-    if (btn) btn.textContent = cmpState.mode === 'line' ? 'Voir en camemberts' : 'Voir en courbes';
-  }
-
   function renderCompareResults() {
     const out = document.getElementById('cmp-results');
     if (!out || !cmpData) return;
     Object.keys(charts).filter((k) => k.startsWith('cmp-')).forEach(destroyChart);
-    updateModeButton();
 
     const allSports = cmpSports(cmpData);
     const sportsEl = document.getElementById('cmp-sports');
@@ -1578,13 +1335,17 @@
       out.innerHTML = '<p class="alert alert-info">Aucune activité sur ces périodes.</p>';
       return;
     }
-    const prevSports = cmpState.sports ? new Set(cmpState.sports) : null;
-    const selected = renderSportFilters(sportsEl, allSports, prevSports, (sel) => {
-      cmpState.sports = [...sel];
+    const sport = allSports.includes(cmpState.sport) ? cmpState.sport : null;
+    const order = Object.keys(SPORT_NAMES);
+    const rank = (sp) => (order.includes(sp) ? order.indexOf(sp) : order.length);
+    const choices = [...allSports].sort((a, b) => rank(a) - rank(b));
+    sportsEl.innerHTML = allSports.length > 1 ? segmented('cmp-sport', 'Sport', [['', 'Tout'], ...choices.map((sp) => [sp, SPORT_NAMES[sp] || sp])], sport || '') : '';
+    onSegment('cmp-sport', (key) => {
+      cmpState.sport = key || null;
       saveCmpState();
       renderCompareResults();
     });
-    const sports = allSports.filter((sp) => selected.has(sp));
+    const sports = sport ? [sport] : allSports;
     const colors = sportColorMap(allSports);
     const metrics = CMP_METRICS.filter((m) => cmpState.metrics.includes(m.key));
     if (!metrics.length) {
@@ -1593,6 +1354,10 @@
     }
 
     const periods = cmpData.periods;
+    if (cmpState.mode === 'bars') {
+      out.innerHTML = compareBars(metrics, periods, sports, colors);
+      return;
+    }
     const isLine = cmpState.mode === 'line';
     const periodTitle = (p) => `${formatFr(p.start)} → ${formatFr(p.end)}`;
 
@@ -1649,6 +1414,25 @@
       <p class="caption chart-note">Évolution : par rapport à la période précédente · % : part de la période.</p>`;
 
     blocks.forEach(({ m, slicesByPeriod, totals }) => (isLine ? drawCompareLine(m, slicesByPeriod, totals, periods) : drawComparePies(m, slicesByPeriod, totals)));
+  }
+
+  /** Une ligne par donnée (ou par zone) : une barre par période, à la même échelle, et l'évolution. */
+  function compareBars(metrics, periods, sports, colors) {
+    const row = (label, values, fmt) => {
+      const max = Math.max(...values);
+      if (!(max > 0)) return '';
+      const prev = values[values.length - 2];
+      const last = values[values.length - 1];
+      const pct = prev > 0 ? Math.round(((last - prev) / prev) * 100) : null;
+      return `<div class="cmp-row"><div class="cmp-row-head"><strong>${escapeHtml(label)}</strong><span class="cmp-delta">${pct == null ? 'nouveau' : `${pct > 0 ? '+' : pct < 0 ? '−' : ''}${Math.abs(pct)} %`}</span></div>
+        ${values.map((v, k) => `<div class="cmp-bar" title="${periodText(periods[k])}"><span><i style="width:${((v / max) * 100).toFixed(1)}%;background:${periodColor(k, values.length)}"></i></span><b>${fmt(v)}</b></div>`).join('')}</div>`;
+    };
+    const html = metrics.map((m) => {
+      const slices = periods.map((p) => cmpSlices(p, m, sports, colors, cmpData));
+      if (m.kind === 'sport') return row(m.label, slices.map((sl) => sl.reduce((t, x) => t + x.value, 0)), m.fmt);
+      return slices[0].map((s0, i) => row(`${m.short} ${s0.label}`.trim(), slices.map((sl) => sl[i].value), m.fmt)).join('');
+    }).join('');
+    return html ? `<div class="card cmp-rows">${html}</div>` : '<p class="alert alert-info">Aucune donnée pour ce sport sur ces périodes.</p>';
   }
 
   function drawComparePies(m, slicesByPeriod, totals) {
@@ -1748,43 +1532,58 @@
     const seq = ++cmpSeq;
     out.classList.add('is-loading');
     if (!cmpData) out.innerHTML = '<p class="caption">Calcul de la comparaison…</p>';
+    const base = currentParams();
+    const qs = new URLSearchParams({ athleteId: base.athleteId, periods: cmpState.periods.map((p) => `${p.start}_${p.end}`).join(',') });
+    if (base.token) qs.set('token', base.token);
     try {
-      const base = currentParams();
-      const qs = new URLSearchParams({ athleteId: base.athleteId, periods: cmpState.periods.map((p) => `${p.start}_${p.end}`).join(',') });
-      if (base.token) qs.set('token', base.token);
-      const res = await fetch(`/api/dashboard/compare?${qs}`);
-      const body = await res.json().catch(() => ({ error: 'Erreur inconnue' }));
-      if (seq !== cmpSeq) return;
-      if (!res.ok) throw new Error(body.error || 'Erreur inconnue');
-      cmpData = body;
-      renderCompareResults();
-      updateCmpHint();
+      // Dernier résultat connu tout de suite, puis le résultat frais s'il a changé.
+      await CapCache.swr(`cmp:${base.athleteId}:${qs.get('periods')}`, () => getJson(`/api/dashboard/compare?${qs}`), (data) => {
+        if (seq !== cmpSeq) return;
+        cmpData = data;
+        out.classList.remove('is-loading');
+        renderCompareResults();
+        updateCmpHint();
+      });
     } catch (e) {
-      if (seq !== cmpSeq) return;
+      if (seq !== cmpSeq || e.shownFromCache) return;
       out.innerHTML = `<div class="alert alert-error">${escapeHtml(e.message)}</div>`;
     } finally {
       if (seq === cmpSeq) out.classList.remove('is-loading');
     }
   }
 
+  let cmpObserver = null;
   function setupCompare() {
     const btn = document.getElementById('cmpRunBtn');
     if (!btn) return;
     cmpData = null; // nouvel athlète / nouveau rendu : données recalculées
+    cmpSeq++; // une réponse en route appartient à l'ancien rendu
     btn.addEventListener('click', runCompare);
     document.getElementById('cmpAddBtn').addEventListener('click', addPeriod);
-    document.getElementById('cmpModeBtn').addEventListener('click', () => {
-      cmpState.mode = cmpState.mode === 'line' ? 'pie' : 'line';
+    onSegment('cmp-mode', (mode) => {
+      cmpState.mode = mode;
       saveCmpState();
-      updateModeButton();
       renderCompareResults();
     });
-    updateModeButton();
+    onSegment('cmp-preset', (preset) => {
+      cmpState.preset = preset;
+      if (preset !== 'dates') cmpState.periods = presetPeriods(preset);
+      saveCmpState();
+      renderPeriodInputs();
+      if (preset !== 'dates') runCompare();
+    });
     renderPeriodInputs();
     renderCompareMetricFilters();
-    // Calcul lancé seulement au clic sur « Comparer » (requêtes Intervals.icu coûteuses).
-    document.getElementById('cmp-results').innerHTML = '<p class="caption">Choisis les périodes puis clique sur « Comparer ».</p>';
     document.getElementById('cmp-periods').addEventListener('change', updateCmpHint);
+    // Calcul lancé seulement quand le comparateur est à l'écran (requêtes Intervals.icu coûteuses).
+    if (cmpObserver) cmpObserver.disconnect();
+    if (!('IntersectionObserver' in window)) return runCompare();
+    cmpObserver = new IntersectionObserver((entries) => {
+      if (!entries.some((x) => x.isIntersecting)) return;
+      cmpObserver.disconnect();
+      runCompare();
+    });
+    cmpObserver.observe(document.getElementById('compare-card'));
   }
 
   /** Signale que les dates affichées ne correspondent plus au dernier calcul. */
@@ -1800,6 +1599,23 @@
   // ------------------------------------------------------------
   // Rendu global
   // ------------------------------------------------------------
+  const SECTIONS = [
+    { key: 'charge', label: 'Charge', coachOnly: true },
+    { key: 'recup', label: 'Récup', title: 'Récupération' },
+    { key: 'volume', label: 'Volume' },
+    { key: 'intensite', label: 'Intensité' },
+    { key: 'comparer', label: 'Comparer', title: 'Comparer des périodes' },
+  ];
+  let section = 'charge';
+  try { section = sessionStorage.getItem('dash.section') || 'charge'; } catch (e) { /* ignore */ }
+  const drawn = new Map(); // graphiques déjà dessinés, à redessiner quand la période affichée change
+
+  /** « 6 mois », ou « Tout » quand d'autres dates d'analyse sont choisies. */
+  function rangeAllLabel(data) {
+    const months = Math.round(daysBetween(els.historyStart.value || data.meta.minDate, refDate(data)) / 30.4);
+    return months >= 1 && months <= 24 ? `${months} mois` : 'Tout';
+  }
+
   let lazyObserver = null;
 
   /** Exécute `fn` quand la carte qui contient `canvasId` arrive à moins d'un écran de la zone visible. */
@@ -1840,44 +1656,36 @@
       return;
     }
 
-    // Compte athlète : vue allégée, sans KPI, ACWR, TRIMP ni Efficiency Factor.
+    // Compte athlète : vue allégée, sans KPI, charge ni Efficiency Factor.
     const full = !boot.readOnly;
-    els.content.innerHTML = `
-      ${full ? renderKpis(data) : ''}
-
-      <div class="grid-2 dash-charts">
-        ${full ? `<h2 class="dash-section">Charge</h2>
-        <div class="card">
-          <h3 class="card-title">ACWR — Acute:Chronic Workload Ratio</h3>
-          <div class="chart-wrap"><canvas id="chart-acwr"></canvas></div>
-          <p class="caption">${chronicLoadCaption(data.acwrChart)}</p>
-        </div>
-        <div class="card">
-          <h3 class="card-title">TRIMP hebdomadaire</h3>
-          <div class="chart-wrap"><canvas id="chart-trimp"></canvas></div>
-          ${data.meta.pastEnd ? '' : '<p class="caption chart-note">Barres claires : TRIMP planifié estimé.</p>'}
-        </div>` : ''}
-        <h2 class="dash-section">Récupération</h2>
+    const sections = SECTIONS.filter((x) => full || !x.coachOnly);
+    if (!sections.some((x) => x.key === section)) section = sections[0].key;
+    const chronic = data.acwrChart.currentChronicLoad;
+    const dateLabel = document.getElementById('dashDate');
+    if (dateLabel) {
+      dateLabel.textContent = (data.meta.pastEnd ? "analyse arrêtée au " : '')
+        + new Date(`${refDate(data)}T00:00:00`).toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' });
+    }
+    const title = document.getElementById('dashTitle');
+    if (title && full) title.textContent = data.meta.pastEnd ? "Vue d'ensemble" : "Aujourd'hui";
+    const cards = {
+      charge: () => `
         <div class="card card-wide">
-          <h3 class="card-title">VFC et FC de repos quotidiennes</h3>
-          <div class="chart-wrap" id="wellness-wrap"><canvas id="chart-wellness"></canvas></div>
-          <p class="alert alert-info" id="wellness-empty" style="display:none;">Aucune donnée VFC / FC de repos disponible sur la période sélectionnée (nécessite un capteur synchronisé sur Intervals.icu).</p>
-          <p class="caption" id="wellness-caption"></p>
+          <div class="card-top"><h3 class="card-title">Charge hebdomadaire</h3>${chronic != null ? `<span class="badge-soft">Chronique ${fmtInt(chronic)}</span>` : ''}</div>
+          ${segmented('load-mode', 'Mesure de la charge', [['foster', 'Foster'], ['trimp', 'TRIMP']], loadMode)}
+          <div class="chart-wrap"><canvas id="chart-load"></canvas></div>
+          <div class="chart-key" id="load-key"></div>
         </div>
-        <h2 class="dash-section">Volume</h2>
-        <div class="card">
-          <h3 class="card-title">CAP — Km, D+ et heures hebdomadaires</h3>
-          <div class="checkbox-group" id="cap-toggles"></div>
-          <div class="chart-wrap"><canvas id="chart-cap"></canvas></div>
-          <p class="alert alert-info" id="cap-empty" style="display:none;">Aucune activité CAP sur la période sélectionnée.</p>
-        </div>
-        <div class="card">
-          <h3 class="card-title">Vélo — Km, D+, heures et kJ hebdomadaires</h3>
-          <div class="checkbox-group" id="bike-toggles"></div>
-          <div class="chart-wrap"><canvas id="chart-bike"></canvas></div>
-          <p class="alert alert-info" id="bike-empty" style="display:none;">Aucune activité vélo sur la période sélectionnée.</p>
-        </div>
-        <h2 class="dash-section">Intensité</h2>
+        <div class="card card-wide" id="week-detail" aria-live="polite"></div>`,
+      recup: () => `
+        ${data.wellnessChart.dates.length ? `
+          ${data.wellnessChart.trend ? `<p class="card-wide wellness-trend">${wellnessTrendPill(data.wellnessChart.trend)}</p>` : ''}
+          ${wellnessCard('hrv', 'VFC')}${wellnessCard('rhr', 'FC de repos')}`
+          : '<p class="alert alert-info card-wide">Aucune donnée VFC / FC de repos disponible sur la période sélectionnée (nécessite un capteur synchronisé sur Intervals.icu).</p>'}`,
+      volume: () => `
+        ${volumeCard('cap', 'Course à pied', 'Aucune activité CAP sur la période sélectionnée.')}
+        ${volumeCard('bike', 'Vélo', 'Aucune activité vélo sur la période sélectionnée.')}`,
+      intensite: () => `
         <div class="card">
           <h3 class="card-title">Temps hebdomadaire dans les zones FC</h3>
           <div class="checkbox-group" id="hrzone-filters"></div>
@@ -1896,33 +1704,107 @@
           <p class="caption chart-note" id="combined-caption"></p>
         </div>
         ${full ? `<div class="card card-wide">
-          <h3 class="card-title">Efficiency Factor hebdomadaire</h3>
-          <div class="chart-wrap"><canvas id="chart-ef"></canvas></div>
-        </div>` : ''}
+          <div class="card-top"><h3 class="card-title">Efficiency Factor hebdomadaire</h3></div>
+          ${segmented('ef-sport', 'Sport', Object.entries(EF).map(([k, v]) => [k, v.label]), efSport)}
+          <div class="chart-wrap" id="ef-wrap"><canvas id="chart-ef"></canvas></div>
+          <p class="alert alert-info" id="ef-empty" style="display:none;">Aucune donnée d'Efficiency Factor sur la période sélectionnée.</p>
+        </div>` : ''}`,
+    };
+    els.content.innerHTML = `
+      ${full ? renderKpis(data) : ''}
+      <div class="dash-nav" id="dash-nav" role="group" aria-label="Thèmes">
+        ${sections.map((x) => `<button type="button" data-key="${x.key}">${x.label}</button>`).join('')}
       </div>
-
-      ${renderCompareCard()}
-
-    `;
+      <div class="dash-range">${segmented('dash-range', 'Période affichée', [['6s', '6 sem.'], ['3m', '3 mois'], ['tout', rangeAllLabel(data)], ['dates', 'Dates…']], range)}</div>
+      ${sections.map((x) => `
+        <section class="dash-sec" data-sec="${x.key}">
+          <h2 class="dash-section">${x.title || x.label}</h2>
+          ${x.key === 'comparer' ? renderCompareCard() : `<div class="grid-2 dash-charts">${cards[x.key]()}</div>`}
+        </section>`).join('')}`;
 
     // Graphiques dessinés quand leur carte approche de l'écran (et non tous d'un coup) : sur
-    // téléphone, seuls les premiers sont calculés au chargement.
+    // téléphone, seuls ceux du thème affiché sont calculés.
+    drawn.clear();
+    const lazy = (canvasId, fn) => lazyRender(canvasId, () => {
+      drawn.set(canvasId, fn);
+      fn();
+    });
     if (full) {
-      lazyRender('chart-acwr', () => renderAcwrChart(data));
-      lazyRender('chart-trimp', () => renderTrimpChart(data));
-      lazyRender('chart-ef', () => renderEfficiencyChart(data));
+      lazy('chart-load', () => renderLoadChart(data));
+      lazy('chart-ef', () => renderEfficiencyChart(data));
     }
-    lazyRender('chart-wellness', () => renderWellnessChart(data));
-    lazyRender('chart-cap', () => renderCapChart(data));
-    lazyRender('chart-bike', () => renderBikeChart(data));
-    lazyRender('chart-hrzone', () => renderHrZoneChart(data));
+    if (data.wellnessChart.dates.length) {
+      lazy('chart-hrv', () => renderWellnessChart(data, 'hrv'));
+      lazy('chart-rhr', () => renderWellnessChart(data, 'rhr'));
+    }
+    lazy('chart-cap', () => renderVolumeChart(data, 'cap'));
+    lazy('chart-bike', () => renderVolumeChart(data, 'bike'));
+    lazy('chart-hrzone', () => renderHrZoneChart(data));
     combinedDrawn = false;
-    lazyRender('chart-combined', () => {
+    lazy('chart-combined', () => {
       combinedDrawn = true;
       renderCombinedZoneChart(data);
     });
+
+    const nav = document.getElementById('dash-nav');
+    nav.addEventListener('click', (e) => {
+      const b = e.target.closest('button');
+      if (b) showSection(b.dataset.key, true);
+    });
+    showSection(section, false);
+    onSegment('dash-range', (key) => {
+      if (key === 'dates') {
+        openFilters(true);
+        // « Dates… » ouvre les dates d'analyse ; le cadrage en cours reste sélectionné.
+        document.querySelectorAll('#dash-range button').forEach((x) => {
+          x.classList.toggle('active', x.dataset.key === range);
+          x.setAttribute('aria-pressed', String(x.dataset.key === range));
+        });
+        return;
+      }
+      range = key;
+      localStorage.setItem('dash.range', range);
+      drawn.forEach((fn) => fn());
+    });
+    const choice = (id, storageKey, set, draw) => onSegment(id, (key) => {
+      if (storageKey) localStorage.setItem(storageKey, key);
+      if (set) set(key);
+      draw();
+    });
+    choice('load-mode', 'dash.loadMode', (k) => { loadMode = k; }, () => renderLoadChart(data));
+    choice('ef-sport', 'dash.efSport', (k) => { efSport = k; }, () => renderEfficiencyChart(data));
+    choice('cap-metric', 'dash.capMetric', null, () => renderVolumeChart(data, 'cap'));
+    choice('bike-metric', 'dash.bikeMetric', null, () => renderVolumeChart(data, 'bike'));
     setupCompare();
   }
+
+  // ── Thèmes : raccourcis sur téléphone (un seul thème à la fois), tout à la suite sur ordinateur ──
+  /** Affiche un thème ; `scroll` : ramène le début du thème sous la barre du haut. */
+  function showSection(key, scroll) {
+    section = key;
+    try { sessionStorage.setItem('dash.section', key); } catch (e) { /* ignore */ }
+    els.content.dataset.section = key;
+    els.content.querySelectorAll('.dash-sec').forEach((x) => x.classList.toggle('on', x.dataset.sec === key));
+    const nav = document.getElementById('dash-nav');
+    nav.querySelectorAll('button').forEach((b) => {
+      b.classList.toggle('active', b.dataset.key === key);
+      b.setAttribute('aria-pressed', String(b.dataset.key === key));
+    });
+    if (!scroll) return;
+    const top = nav.nextElementSibling.getBoundingClientRect().top + window.scrollY - nav.offsetHeight - document.querySelector('.topbar').offsetHeight - 12;
+    if (window.scrollY > top) window.scrollTo({ top });
+  }
+
+  /** Dates d'analyse et export : repliés sur téléphone derrière le bouton « … ». */
+  function openFilters(open) {
+    const btn = document.getElementById('dashMenuBtn');
+    document.querySelector('.dash-header').classList.toggle('open', open);
+    if (btn) btn.setAttribute('aria-expanded', String(open));
+    if (open) window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+  const menuBtn = document.getElementById('dashMenuBtn');
+  if (menuBtn) menuBtn.addEventListener('click', () => openFilters(menuBtn.getAttribute('aria-expanded') !== 'true'));
+  if (els.historyEndToggle.checked) openFilters(true);
 
   // Démarrage
   if (boot.data) {
