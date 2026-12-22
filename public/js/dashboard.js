@@ -736,20 +736,13 @@
 
   const PLANNED_SUFFIX = ' (prévu)';
 
-  // Cohérence de la charge de qualité (règles et pastilles) : public/js/quality-coherence.js
-  const {
-    computeQualityCoherence, coherenceFooterLines,
-    weightedQuality, qualityLineDataset, qualityAxis, QUALITY_LINE_LABEL,
-  } = window.QualityCoherence;
-  // Courbe "qualité pondérée" masquable (clic sur la légende), choix mémorisé.
-  let qualityLineHidden = localStorage.getItem('dash.qualityLineHidden') === '1';
 
   /**
    * `planned` (facultatif) : { rows, weeks } — projection des séances planifiées, empilée en barres
    * claires au-dessus du réalisé (la semaine en cours cumule donc réalisé + reste à faire).
    */
   function drawStackedZoneChart(chartKey, canvasId, weeks, zoneIds, zoneLabels, colors, rows, selected, refs, formatRef, planned, opts) {
-    const { extraFooter, afterLabel, coherence } = typeof opts === 'function' ? { extraFooter: opts } : opts || {};
+    const { extraFooter, afterLabel, compact } = typeof opts === 'function' ? { extraFooter: opts } : opts || {};
     destroyChart(chartKey);
     const el = document.getElementById(canvasId);
     if (!el) return;
@@ -803,18 +796,6 @@
       });
     }
     const plannedWeekSet = new Set(plannedRows.filter((r) => selected.has(r.sport)).map((r) => r.week));
-    const coherenceByWeek = coherence
-      ? computeQualityCoherence(allWeeks, (w) => realByWeek.get(w).map((v, i) => v + plannedByWeek.get(w)[i]), allWeeks)
-      : new Map();
-    const weekQuality = (w) => weightedQuality(realByWeek.get(w).map((v, i) => v + plannedByWeek.get(w)[i]));
-    if (coherence) {
-      const firstPlannedIdx = allWeeks.findIndex((w) => plannedWeekSet.has(w));
-      datasets.push(qualityLineDataset(
-        allWeeks.map((w) => ({ x: w, y: Math.round(weekQuality(w)) })),
-        firstPlannedIdx >= 0 ? firstPlannedIdx : null,
-        qualityLineHidden
-      ));
-    }
     const refFooter = (items) => {
       if (!items.length) return '';
       const week = items[0].raw.x;
@@ -825,10 +806,9 @@
         if (plannedWeekSet.has(week) && refs.current != null) lines.push(`Projection : réf. actuelle (${formatRef(refs.current)})`);
       }
       if (extraFooter) lines.push(...extraFooter(week, realByWeek, plannedByWeek));
-      lines.push(...coherenceFooterLines(coherenceByWeek.get(week), plannedWeekSet.has(week)));
       return lines;
     };
-    // Infobulle compacte (Travail par zone) : une ligne par zone, réalisé + prévu cumulés, puis total et qualité.
+    // Infobulle compacte (Travail par zone) : une ligne par zone, réalisé + prévu cumulés, puis le total.
     const zoneMinutes = (w, i) => realByWeek.get(w)[i] + plannedByWeek.get(w)[i];
     const compactTooltip = {
       // Une seule ligne par zone : la barre réalisée si elle existe, sinon la barre prévue.
@@ -845,10 +825,7 @@
         footer: (items) => {
           if (!items.length) return [];
           const w = items[0].raw.x;
-          return [
-            `Total : ${fmtHours(weekTotals.get(w) / 60)} · qualité pondérée ${Math.round(weekQuality(w))} min`,
-            ...coherenceFooterLines(coherenceByWeek.get(w), plannedWeekSet.has(w)).filter(Boolean),
-          ];
+          return [`Total : ${fmtHours(weekTotals.get(w) / 60)}`];
         },
       },
     };
@@ -872,16 +849,12 @@
               chart.data.datasets.forEach((ds, idx) => {
                 if (ds.label === base || ds.label === base + PLANNED_SUFFIX) {
                   chart.setDatasetVisibility(idx, !chart.isDatasetVisible(idx));
-                  if (ds.isQualityLine) {
-                    qualityLineHidden = !chart.isDatasetVisible(idx);
-                    localStorage.setItem('dash.qualityLineHidden', qualityLineHidden ? '1' : '0');
-                  }
                 }
               });
               chart.update();
             },
           },
-          tooltip: coherence ? compactTooltip : {
+          tooltip: compact ? compactTooltip : {
             filter: (ctx) => ctx.raw && (ctx.raw.minutes != null ? ctx.raw.minutes > 0 : ctx.raw.y > 0),
             callbacks: {
               label: (ctx) => `${ctx.dataset.label} : ${fmtHours((ctx.raw.minutes != null ? ctx.raw.minutes : ctx.raw.y * 60) / 60)} (${ctx.raw.pct}%)`,
@@ -895,7 +868,6 @@
         scales: {
           x: baseTimeScale({ time: { unit: 'week', tooltipFormat: 'dd/MM/yyyy' } }),
           y: { stacked: true, title: { display: true, text: 'Heures / semaine', color: '#8b8d98' }, ticks: { color: '#8b8d98' }, grid: { color: 'rgba(255,255,255,0.06)' }, afterFit(s) { s.width = 70; } },
-          ...(coherence ? { yQuality: qualityAxis('#8b8d98') } : {}),
         },
       },
     });
@@ -1036,12 +1008,12 @@
       // --- CAP seule : ancien graphique "zones d'allure"
       draw = () =>
         drawStackedZoneChart('combinedZone', 'chart-combined', pace.weeks, pace.zoneIds, paceZoneLabels(pace), PACE_ZONE_COLORS,
-          paceSrc.rows, runSubSelection, paceSrc.refs, (sec) => `seuil ${fmtSecPerKm(sec)}/km`, pace.planned, { coherence: true });
+          paceSrc.rows, runSubSelection, paceSrc.refs, (sec) => `seuil ${fmtSecPerKm(sec)}/km`, pace.planned, { compact: true });
     } else if (withBike && !withRun) {
       // --- Vélo seul : ancien graphique "zones de puissance — Vélo"
       draw = () =>
         drawStackedZoneChart('combinedZone', 'chart-combined', bike.weeks, bike.zoneIds, pctZoneLabels(bike.zoneIds, bike.pctBounds || [75, 90, 100], 'FTP'), PACE_ZONE_COLORS,
-          bike.rows, bikeSubSelection, bike.refs, (w) => `FTP ${w} W`, bike.planned, { coherence: true });
+          bike.rows, bikeSubSelection, bike.refs, (w) => `FTP ${w} W`, bike.planned, { compact: true });
     } else {
       // --- CAP + Vélo cumulés
       const tag = (list, sport, sub) => (list || []).filter((r) => sub.has(r.sport)).map((r) => ({ ...r, sport }));
@@ -1065,7 +1037,7 @@
       };
       draw = () =>
         drawStackedZoneChart('combinedZone', 'chart-combined', weeks, COMBINED_ZONE_IDS, COMBINED_ZONE_IDS, PACE_ZONE_COLORS,
-          rows, new Set(['CAP', 'Vélo']), null, null, { rows: plannedRows }, { afterLabel, coherence: true });
+          rows, new Set(['CAP', 'Vélo']), null, null, { rows: plannedRows }, { afterLabel, compact: true });
     }
     caption.textContent = data.meta.pastEnd ? '' : 'Barres claires : séances planifiées.';
     draw();

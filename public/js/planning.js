@@ -699,6 +699,16 @@
       .join('')}</div>`;
   }
 
+  /** Ligne dépliable "Fréquence cardiaque" sous le déroulé réalisé : même grille et même largeur que
+   * les barres prévu / réalisé, remplie par loadRecapHr (un segment par intervalle). */
+  function hrRowHtml(widthPct) {
+    return `<details class="recap-hr" id="recapHr"><summary>Fréquence cardiaque</summary>
+      <div class="zone-stack-row hr-row"><span class="zone-stack-label">FC</span>
+        <div class="zone-timeline hr-timeline"><div class="zone-timeline-inner" id="hrInner" style="width:${widthPct}%"><p class="caption">Chargement…</p></div></div>
+        <span class="zone-stack-total" id="hrRange"></span></div>
+      <div class="hr-legend" id="hrLegend"></div></details>`;
+  }
+
   /**
    * Bloc "Temps par zone". `planned` / `realized` : minutes [4] ou null. Avec les deux : barres
    * prévu/réalisé + écart par zone ; avec un seul : durée et % par zone.
@@ -723,7 +733,7 @@
    * `realizedSteps` ([{ zone, min }]) : déroulé de la séance (étapes prévues, intervalles réalisés),
    * affiché à la place de la barre empilée correspondante quand il est connu.
    */
-  function zoneBlockHtml({ planned, realized, steps, realizedSteps, bounds, targetBounds, km }) {
+  function zoneBlockHtml({ planned, realized, steps, realizedSteps, bounds, targetBounds, km, hrSlot = false }) {
     const both = planned && realized;
     const totalOf = (arr) => (arr ? arr.reduce((a, b) => a + b, 0) : 0);
     const main = realized || planned;
@@ -768,7 +778,7 @@
     return `<div class="zone-block">
       <div class="zone-block-head"><h4>Temps par zone</h4>${meta ? `<span class="caption">${meta}</span>` : ''}</div>
       ${hasTimelines
-        ? `${planned ? timelineRow('Prévu', steps, planned) : ''}${timelineRow('Réalisé', realizedSteps, realized)}`
+        ? `${planned ? timelineRow('Prévu', steps, planned) : ''}${timelineRow('Réalisé', realizedSteps, realized)}${hrSlot && realizedSteps && realizedSteps.length ? hrRowHtml(Math.min(100, (stepsTotal(realizedSteps) / scale) * 100)) : ''}`
         : `${steps && steps.length ? zoneProfileHtml(steps) : ''}${planned ? stackRow('Prévu', planned) : ''}${realized ? stackRow('Réalisé', realized) : ''}`}
       <table class="zone-table"><thead><tr>${headers.map((h) => `<th>${h}</th>`).join('')}</tr></thead><tbody>${rows}</tbody></table>
     </div>`;
@@ -962,8 +972,13 @@
         tiles += metricTile('Allure moy.', fmtPaceFromSpeed(s.realAvgSpeedMs));
         tiles += metricTile('Puissance moy.', s.realAvgWatts != null ? `${s.realAvgWatts} W` : null);
       }
-      tiles += metricTile('Charge Foster', s.realLoad ?? '–', isExtra ? null : `prévue ${s.plannedLoad ?? '–'}`);
-      tiles += metricTile('RPE', s.realRpe ?? '–', isExtra ? null : `prévu ${s.rpe ?? '–'}`);
+      tiles += metricTile('FC moy.', s.realAvgHr != null ? `${s.realAvgHr} bpm` : null);
+      // RPE et charge Foster (RPE × minutes) dans la même carte.
+      tiles += metricTile(
+        'RPE · Foster',
+        `${s.realRpe ?? '–'} · ${s.realLoad ?? '–'}`,
+        isExtra ? null : `prévu ${s.rpe ?? '–'} · ${s.plannedLoad ?? '–'}`
+      );
     }
     html += `<div class="metric-grid">${tiles}</div>`;
     const hasNotes = !isMissed && s.activityId != null && s.noteAuthorId != null;
@@ -1002,15 +1017,123 @@
     const target = () => (gen === recapGen ? document.getElementById('recapAnalysis') : null);
     const athleteAtStart = athleteGen;
     try {
-      const qs = new URLSearchParams({ athleteId, sportKey }).toString();
+      const params = { athleteId, sportKey };
+      // Étapes de travail prévues : le serveur recalcule les tours si ceux de la montre n'y correspondent pas.
+      const wt = plannedZones && Array.isArray(plannedZones.workTargets) ? plannedZones.workTargets : [];
+      if (wt.length) params.targets = JSON.stringify(wt.map((t) => [t.secs, t.lo, t.hi, t.unit]));
+      const qs = new URLSearchParams(params).toString();
       const res = await fetch(`/api/planning/activity/${encodeURIComponent(activityId)}/intervals?${qs}`);
       const body = await res.json();
       if (athleteAtStart !== athleteGen || !target()) return;
       if (!res.ok) throw new Error(body.error || 'Erreur de chargement.');
+      const checks = checkIntervalTargets(body.intervals, plannedZones && plannedZones.workTargets, sportKey);
       target().innerHTML = realizedZoneBlockHtml(body.zones, plannedZones, body.intervals)
-        + `<div class="recap-section"><h4>Détail par intervalle</h4><div class="intervals-scroll">${intervalsTableHtml(body.intervals, sportKey)}</div></div>`;
+        + `<div class="recap-section${workOnly ? ' only-work' : ''}" id="recapIntervals"><div class="recap-section-head"><h4>Détail par intervalle</h4>${(body.intervals || []).some(isRestLap) ? `<label class="work-only-toggle"><input type="checkbox" id="workOnlyToggle"${workOnly ? ' checked' : ''}> Intervalles seulement</label>` : ''}</div>${targetSummaryHtml(checks, sportKey)}<div class="intervals-scroll">${intervalsTableHtml(body.intervals, sportKey, checks)}</div></div>`;
+      const tog = document.getElementById('workOnlyToggle');
+      if (tog) {
+        tog.addEventListener('change', () => {
+          workOnly = tog.checked;
+          try { localStorage.setItem('cap.recapWorkOnly', workOnly ? '1' : '0'); } catch (e) { /* stockage indisponible */ }
+          document.getElementById('recapIntervals').classList.toggle('only-work', workOnly);
+        });
+      }
+      const det = document.getElementById('recapHr');
+      if (det) det.addEventListener('toggle', () => det.open && loadRecapHr(activityId, body.intervals, gen), { once: false });
     } catch (e) {
       if (target()) target().innerHTML = `<p class="alert alert-error">${escHtml(e.message)}</p>`;
+    }
+  }
+
+  // Tableau des intervalles : masquer échauffement, récups et retour au calme (choix mémorisé).
+  let workOnly = (() => {
+    try { return localStorage.getItem('cap.recapWorkOnly') === '1'; } catch (e) { return false; }
+  })();
+  const isRestLap = (r) => ['WARMUP', 'COOLDOWN', 'REST', 'RECOVERY'].includes(r.type);
+
+  // Courbe de FC de la séance (section dépliable sous "Temps par zone"), chargée à la 1re ouverture.
+  // Un segment par intervalle, de même largeur que son segment du déroulé réalisé : la courbe tombe
+  // exactement sous chaque intervalle. Couleur = zone FC de l'athlète.
+  const hexAlpha = (hex, a) => {
+    const n = parseInt(String(hex).replace('#', ''), 16);
+    return `rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, ${a})`;
+  };
+  const HR_ZONE_COLORS = ['#94a3b8', '#3b82f6', '#22c55e', '#eab308', '#f97316', '#ef4444', '#b91c1c'];
+  async function loadRecapHr(activityId, intervals, gen) {
+    const inner = () => (gen === recapGen ? document.getElementById('hrInner') : null);
+    if (!inner() || inner().dataset.loaded) return;
+    inner().dataset.loaded = '1';
+    try {
+      const res = await fetch(`/api/planning/activity/${encodeURIComponent(activityId)}/heartrate?${new URLSearchParams({ athleteId })}`);
+      const body = await res.json();
+      if (!inner()) return;
+      if (!res.ok) throw new Error(body.error || 'Erreur de chargement.');
+      const sr = body.series;
+      if (!sr || !sr.hr.some((v) => v > 0)) {
+        inner().innerHTML = '<p class="caption">Pas de fréquence cardiaque enregistrée.</p>';
+        return;
+      }
+      const zones = Array.isArray(sr.zones) && sr.zones.length ? sr.zones : null;
+      const zoneOf = (bpm) => {
+        if (!zones) return 3;
+        let z = 0;
+        while (z < zones.length - 1 && bpm > zones[z]) z++;
+        return Math.min(z, HR_ZONE_COLORS.length - 1);
+      };
+      const vals = sr.hr.filter((v) => v > 0);
+      const lo = Math.floor(Math.min(...vals) / 5) * 5 - 5;
+      const hi = Math.ceil(Math.max(...vals) / 5) * 5 + 5;
+      const yOf = (v) => 100 - ((v - lo) / (hi - lo)) * 100;
+
+      // Échantillons [a, b] (indices des flux) de chaque segment du déroulé réalisé.
+      const steps = (intervals || []).filter((r) => r.movingTime > 0);
+      const indexed = steps.length && steps.every((r) => r.startIndex != null && r.endIndex != null);
+      const segments = indexed
+        ? steps.map((r) => ({ a: r.startIndex, b: r.endIndex, min: r.movingTime / 60, zone: r.zone, label: `#${r.index}${r.typeLabel ? ' ' + r.typeLabel : ''}` }))
+        : [{ a: 0, b: (sr.hr.length - 1) * sr.step, min: 1, label: '' }];
+
+      const svgFor = (seg) => {
+        const pts = [];
+        for (let j = Math.ceil(seg.a / sr.step); j * sr.step <= seg.b && j < sr.hr.length; j++) if (sr.hr[j] > 0) pts.push(sr.hr[j]);
+        if (!pts.length) return { svg: '', avg: null };
+        const n = pts.length;
+        const x = (k) => (n === 1 ? 50 : (k / (n - 1)) * 100);
+        // Morceaux de courbe consécutifs de même zone, chacun dans sa couleur.
+        let paths = '';
+        let start = 0;
+        for (let k = 1; k <= n; k++) {
+          if (k === n || zoneOf(pts[k]) !== zoneOf(pts[start])) {
+            const from = Math.max(0, start - 1 + (start === 0 ? 1 : 0));
+            const d = [];
+            for (let q = from; q < Math.min(n, k + 1); q++) d.push(`${x(q).toFixed(2)},${yOf(pts[q]).toFixed(2)}`);
+            if (d.length === 1) d.push(d[0]);
+            paths += `<polyline points="${d.join(' ')}" stroke="${HR_ZONE_COLORS[zoneOf(pts[start])]}" />`;
+            start = k;
+          }
+        }
+        const avg = Math.round(pts.reduce((s2, v) => s2 + v, 0) / n);
+        return { svg: `<svg viewBox="0 0 100 100" preserveAspectRatio="none" class="hr-svg">${paths}</svg>`, avg };
+      };
+      inner().innerHTML = segments
+        .map((seg) => {
+          const { svg, avg } = svgFor(seg);
+          const title = [seg.label, avg != null ? `FC moy ${avg} bpm` : ''].filter(Boolean).join(' · ');
+          // Bande transparente de la zone de travail (allure) de l'intervalle, comme la barre "Réalisé".
+          const band = seg.zone != null ? `background:${hexAlpha(ZONE_COLORS[seg.zone], 0.16)};` : '';
+          return `<span style="flex:${seg.min};${band}" title="${escHtml([title, seg.zone != null ? ZONE_NAMES[seg.zone] : ''].filter(Boolean).join(' · '))}">${svg}</span>`;
+        })
+        .join('');
+      const range = document.getElementById('hrRange');
+      if (range) range.textContent = `${Math.min(...vals)}–${Math.max(...vals)}`;
+      const legend = document.getElementById('hrLegend');
+      if (legend && zones) {
+        legend.innerHTML = zones.slice(0, HR_ZONE_COLORS.length).map((z, i) => {
+          const from = i === 0 ? null : zones[i - 1];
+          const txt = i === 0 ? `≤ ${z}` : i === zones.length - 1 || z >= 250 ? `> ${from}` : `${from + 1}–${z}`;
+          return `<span><i style="background:${HR_ZONE_COLORS[i]}"></i>Z${i + 1} ${txt}</span>`;
+        }).join('');
+      }
+    } catch (e) {
+      if (inner()) inner().innerHTML = `<p class="caption">FC indisponible : ${escHtml(e.message)}</p>`;
     }
   }
 
@@ -1026,16 +1149,123 @@
   };
   const INTERVAL_TYPE_CAPTION = (label) => (label ? `<span class="caption">(${escHtml(label)})</span>` : '');
 
+  // Tolérance avant de déclarer un intervalle hors cible : ~5 s/km à 4:00/km, quelques watts.
+  const TARGET_TOLERANCE = { speed: 0.02, watts: 0.03 };
+
+  /** Vitesse (CAP, m/s) ou puissance (vélo, W) d'un intervalle réalisé, comparable à une cible. */
+  function intervalTargetValue(r, unit) {
+    if (unit === 'watts') return r.wattsEstimated ? null : r.avgWatts;
+    return r.zoneBasis === 'gap' && r.gapMs ? r.gapMs : r.avgSpeedMs;
+  }
+
+  /** Ressemblance (0 à ~1,5) entre un intervalle réalisé et une étape prévue : durée proche
+   * (×0,6 à ×1,6, sinon exclu) et intensité proche de la cible. 0 = appariement impossible. */
+  function targetMatchScore(r, t) {
+    const ratio = r.movingTime / t.secs;
+    if (!(ratio >= 0.6 && ratio <= 1.6)) return 0;
+    const dur = Math.min(ratio, 1 / ratio);
+    const v = intervalTargetValue(r, t.unit);
+    const mid = t.hi != null ? (t.lo + t.hi) / 2 : t.lo;
+    const close = v > 0 && mid > 0 ? Math.exp(-Math.abs(v / mid - 1) / 0.06) : 0;
+    return dur * (0.5 + close);
+  }
+
+  /**
+   * Intervalles réalisés comparés aux étapes de travail prévues (workTargets, dans l'ordre).
+   * Les tours de la montre ne correspondent pas un à un aux étapes (tours auto au km pendant
+   * l'échauffement, récupérations…) : on cherche, en gardant l'ordre, l'appariement étape -> tour
+   * qui maximise la ressemblance (durée et allure / puissance proches de la cible), chaque tour
+   * servant au plus une fois. Échauffement, retour au calme et repos typés par Intervals.icu exclus.
+   * Renvoie Map(index d'intervalle -> { status: 'ok' | 'high' | 'low', label, approx, delta }).
+   */
+  function checkIntervalTargets(rows, targets, sportKey) {
+    const out = new Map();
+    if (!rows || !rows.length || !Array.isArray(targets) || !targets.length) return out;
+    const laps = rows.filter((r) => r.movingTime > 0 && !['WARMUP', 'COOLDOWN', 'REST', 'RECOVERY'].includes(r.type));
+    const n = targets.length;
+    const m = laps.length;
+    // best[i][j] : meilleur score avec les i premières étapes et les j premiers tours.
+    const best = Array.from({ length: n + 1 }, () => new Float64Array(m + 1));
+    for (let i = 1; i <= n; i++) {
+      for (let j = 1; j <= m; j++) {
+        const sc = targetMatchScore(laps[j - 1], targets[i - 1]);
+        best[i][j] = Math.max(best[i - 1][j], best[i][j - 1], sc > 0 ? best[i - 1][j - 1] + sc : 0);
+      }
+    }
+    const pairs = [];
+    for (let i = n, j = m; i > 0 && j > 0;) {
+      if (best[i][j] === best[i - 1][j]) i--;
+      else if (best[i][j] === best[i][j - 1]) j--;
+      else {
+        pairs.unshift([laps[j - 1], targets[i - 1]]);
+        i--;
+        j--;
+      }
+    }
+    for (const [r, t] of pairs) {
+      const v = intervalTargetValue(r, t.unit);
+      if (!(v > 0)) continue;
+      // Cible en plage : la plage fait déjà la tolérance, on n'ajoute que la moitié de la marge.
+      // Cible en plage : aucune marge (choix de Nathan), comparée à la précision affichée (s/km
+      // entières, watts entiers). Cible à valeur unique : marge TARGET_TOLERANCE.
+      const isRange = t.hi != null && t.hi - t.lo > 1e-6;
+      let status = 'ok';
+      let delta = 0;
+      if (isRange) {
+        const q = t.unit === 'speed' ? (x) => -Math.round(1000 / x) : (x) => Math.round(x); // plus grand = plus intense
+        if (q(v) > q(t.hi)) status = 'high';
+        else if (q(v) < q(t.lo)) status = 'low';
+      } else {
+        const tol = TARGET_TOLERANCE[t.unit] || 0.02;
+        if (t.hi != null && v > t.hi * (1 + tol)) status = 'high';
+        else if (v < t.lo * (1 - tol)) status = 'low';
+      }
+      if (status === 'high') delta = v / (t.hi != null ? t.hi : t.lo) - 1;
+      else if (status === 'low') delta = v / t.lo - 1;
+      out.set(r.index, { status, label: t.label, approx: !!t.approx, delta });
+    }
+    return out;
+  }
+
+  const TARGET_WORDS = {
+    speed: { high: 'trop rapide', low: 'trop lent' },
+    watts: { high: 'trop fort', low: 'trop faible' },
+  };
+
+  /** Bandeau au-dessus du tableau : nombre d'intervalles dans la cible, trop hauts, trop bas. */
+  function targetSummaryHtml(checks, sportKey) {
+    if (!checks || !checks.size) return '';
+    const words = TARGET_WORDS[sportKey === 'Ride' ? 'watts' : 'speed'];
+    let ok = 0, high = 0, low = 0;
+    checks.forEach((c) => (c.status === 'high' ? high++ : c.status === 'low' ? low++ : ok++));
+    const parts = [`<span class="tgt-chip tgt-ok">${ok} dans la cible</span>`];
+    if (high) parts.push(`<span class="tgt-chip tgt-high">▲ ${high} ${words.high}</span>`);
+    if (low) parts.push(`<span class="tgt-chip tgt-low">▼ ${low} ${words.low}</span>`);
+    return `<div class="tgt-summary">${parts.join('')}</div>`;
+  }
+
+  /** Cellule "Cible" d'un intervalle : badge seul (plage prévue et écart au survol). */
+  function targetCellHtml(c, sportKey) {
+    if (!c) return '–';
+    const words = TARGET_WORDS[sportKey === 'Ride' ? 'watts' : 'speed'];
+    const target = `Cible ${c.label}${c.approx ? ' (bornes de la zone prévue)' : ''}`;
+    if (c.status === 'ok') return `<span class="tgt-badge tgt-ok" title="${escHtml(target)}">✓ dans la cible</span>`;
+    const pct = `${c.delta > 0 ? '+' : '−'}${Math.abs(Math.round(c.delta * 100))} %`;
+    const arrow = c.status === 'high' ? '▲' : '▼';
+    return `<span class="tgt-badge tgt-${c.status}" title="${escHtml(`${target} · ${words[c.status]} (${pct})`)}">${arrow} ${words[c.status]}</span>`;
+  }
+
   /** Tableau HTML de l'analyse avancée par intervalle. `sportKey` = 'Ride' masque allure/VAM (sans objet à vélo).
    * Colonne VAP (allure ajustée à la pente) dès qu'un intervalle est vallonné : c'est alors elle (ou la
    * puissance) qui fixe sa zone, signalée à côté du nom de la zone. */
-  function intervalsTableHtml(rows, sportKey) {
+  function intervalsTableHtml(rows, sportKey, checks = new Map()) {
     if (!rows || !rows.length) return '<p class="caption">Aucun intervalle détecté pour cette activité.</p>';
     const isBike = sportKey === 'Ride';
+    const withTarget = checks.size > 0;
     const withGap = !isBike && rows.some((r) => r.zoneBasis && r.zoneBasis !== 'pace' && r.gapMs);
     const headers = isBike
-      ? ['#', 'Zone', 'Distance', 'Temps', 'D+', 'D-', 'Watts moy.', 'FC moy.', 'FC max']
-      : ['#', 'Zone', 'Distance', 'Temps', 'D+', 'D-', 'Allure', ...(withGap ? ['VAP'] : []), 'VAM', 'Watts moy.', 'FC moy.', 'FC max'];
+      ? ['#', 'Zone', ...(withTarget ? ['Cible'] : []), 'Distance', 'Temps', 'D+', 'D-', 'Watts moy.', 'FC moy.', 'FC max']
+      : ['#', 'Zone', ...(withTarget ? ['Cible'] : []), 'Distance', 'Temps', 'D+', 'D-', 'Allure', ...(withGap ? ['VAP'] : []), 'VAM', 'Watts moy.', 'FC moy.', 'FC max'];
     const body = rows
       .map((r) => {
         const cells = [
@@ -1043,6 +1273,7 @@
           r.zone != null
             ? `<span class="zone-dot" style="background:${ZONE_COLORS[r.zone]}"></span>${ZONE_NAMES[r.zone]}${ZONE_BASIS_TAG[r.zoneBasis] || ''}`
             : '–',
+          ...(withTarget ? [targetCellHtml(checks.get(r.index), sportKey)] : []),
           r.distanceM ? `${(r.distanceM / 1000).toFixed(2)} km` : '–',
           r.movingTime ? fmtTime(r.movingTime) : '–',
           r.elevationGainM ? `${Math.round(r.elevationGainM)} m` : '–',
@@ -1056,10 +1287,13 @@
         cells.push(r.avgWatts != null ? `${r.wattsEstimated ? '~' : ''}${r.avgWatts} W` : '–');
         cells.push(r.avgHr != null ? `${r.avgHr} bpm` : '–');
         cells.push(r.maxHr != null ? `${r.maxHr} bpm` : '–');
-        return `<tr>${cells.map((c) => `<td>${c}</td>`).join('')}</tr>`;
+        const c = checks.get(r.index);
+        const cls = [c && c.status !== 'ok' ? `tgt-row-${c.status}` : '', isRestLap(r) ? 'lap-rest' : ''].filter(Boolean).join(' ');
+        const rowCls = cls ? ` class="${cls}"` : '';
+        return `<tr${rowCls}>${cells.map((c) => `<td>${c}</td>`).join('')}</tr>`;
       })
       .join('');
-    return `<table class="intervals-table"><thead><tr>${headers.map((h) => `<th>${h}</th>`).join('')}</tr></thead><tbody>${body}</tbody></table>`;
+    return `<table class="intervals-table${withTarget ? ' has-target' : ''}"><thead><tr>${headers.map((h) => `<th>${h}</th>`).join('')}</tr></thead><tbody>${body}</tbody></table>`;
   }
 
   /** Bloc "Temps par zone" de l'analyse avancée : réalisé (serveur) comparé au prévu de la séance. */
@@ -1075,7 +1309,7 @@
         ? zoneBlockHtml({ planned, steps: plannedSteps, bounds: plannedZones.bounds, targetBounds: plannedZones.targetBounds, km: plannedZones.km })
         : '';
     }
-    return zoneBlockHtml({ planned, realized: zones.minutes, steps: plannedSteps, realizedSteps, bounds: zones.bounds, targetBounds: plannedZones && plannedZones.targetBounds });
+    return zoneBlockHtml({ planned, realized: zones.minutes, steps: plannedSteps, realizedSteps, bounds: zones.bounds, targetBounds: plannedZones && plannedZones.targetBounds, hrSlot: true });
   }
 
   /** Marque/démarque une séance réelle pour suppression (en attente de confirmation) ; annule toute modification en attente sur cette séance. */

@@ -168,7 +168,7 @@ Code : `src/racePrediction.js`. Détail lisible par Claude : `GET /api/coach/pre
 
 Sur Vercel, la mémoire et `/tmp` de chaque instance sont perdus à chaque démarrage
 à froid. Sans cache partagé, chaque instance refait donc tous ses appels, dont 1 à 2
-appels de flux par sortie CAP pour le graphique des zones d'allure, et le quota
+appels (flux et intervalles) par sortie CAP pour le graphique des zones d'allure, et le quota
 journalier d'Intervals.icu est vite dépassé. Pour l'éviter, ajoute une base
 **Upstash Redis** au projet (Vercel → Storage / Marketplace → Upstash → Redis,
 offre gratuite). Les variables `UPSTASH_REDIS_REST_URL` /
@@ -181,6 +181,11 @@ seul cache local.
   réglages) invalide immédiatement le cache du compte sur toutes les instances.
 - Temps par zone calculés depuis les flux : conservés 90 jours. Une sortie n'est
   téléchargée qu'une seule fois.
+- Zones d'allure CAP (Dashboard et calendrier) : calcul **par tour**. Chaque tour compte
+  en entier dans la zone de son allure moyenne (VAP ou puissance s'il est vallonné) ;
+  les pics d'allure ne sont plus comptés dans d'autres zones. Tour = intervalle
+  Intervals.icu pour une séance d'intervalles (au moins 2 intervalles WORK), sinon
+  chaque kilomètre.
 
 ## Onglet Carte (heatmap GPS)
 

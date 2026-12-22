@@ -1931,3 +1931,39 @@ body { font-size: 15.5px; letter-spacing: 0.005em; }
 .topbar { padding-top: env(safe-area-inset-top, 0px); }
 .modal-overlay { padding-top: env(safe-area-inset-top, 0px); padding-bottom: env(safe-area-inset-bottom, 0px); box-sizing: border-box; }
 .modal-dialog { max-height: calc(100dvh - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - 24px); }
+
+/* Analyse de séance : intervalles hors cible (▲ trop haut / ▼ trop bas) */
+.tgt-summary { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 8px; }
+.tgt-chip, .tgt-badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 0.75rem; font-weight: 600; white-space: nowrap; }
+.tgt-ok { background: rgba(34, 197, 94, 0.15); color: #22c55e; }
+.tgt-high { background: rgba(239, 68, 68, 0.16); color: #f87171; }
+.tgt-low { background: rgba(59, 130, 246, 0.16); color: #60a5fa; }
+.intervals-table td .tgt-badge { padding: 1px 6px; }
+.intervals-table tr.tgt-row-high td { background: rgba(239, 68, 68, 0.07); }
+.intervals-table tr.tgt-row-low td { background: rgba(59, 130, 246, 0.07); }
+.intervals-table tr.tgt-row-high td:first-child { box-shadow: inset 3px 0 0 #ef4444; }
+.intervals-table tr.tgt-row-low td:first-child { box-shadow: inset 3px 0 0 #3b82f6; }
+.intervals-table.has-target th:nth-child(3), .intervals-table.has-target td:nth-child(3) { text-align: left; }
+.intervals-table .tgt-badge { white-space: nowrap; }
+
+/* Analyse de séance : courbe de FC dépliable, alignée sur le déroulé réalisé */
+.zone-block .zone-stack-row { grid-template-columns: 56px 1fr 52px; }
+.zone-block .zone-stack-total { text-align: right; }
+.recap-hr { margin: 2px 0 6px; }
+.recap-hr > summary { cursor: pointer; padding: 6px 0; font-size: 0.74rem; font-weight: 600; color: var(--text-dim); text-transform: uppercase; letter-spacing: 0.06em; list-style-position: inside; }
+.hr-timeline { height: 72px; }
+.hr-timeline .zone-timeline-inner { align-items: stretch; }
+.hr-timeline .zone-timeline-inner span { position: relative; border-radius: 0; background: rgba(255, 255, 255, 0.02); }
+.hr-timeline .zone-timeline-inner p { margin: auto; }
+.hr-svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+.hr-svg polyline { fill: none; stroke-width: 1.6; vector-effect: non-scaling-stroke; stroke-linejoin: round; stroke-linecap: round; }
+.hr-legend { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 4px 0 4px 64px; font-size: 0.7rem; color: var(--text-dim); }
+.hr-legend i { display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 4px; vertical-align: middle; }
+
+/* Analyse de séance : n'afficher que les intervalles de travail */
+.recap-section-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
+.recap-section-head h4 { margin: 0; }
+.work-only-toggle { display: inline-flex; align-items: center; gap: 6px; font-size: 0.78rem; color: var(--text-dim); cursor: pointer; white-space: nowrap; }
+.work-only-toggle input { margin: 0; accent-color: var(--accent, #19b3ff); }
+.recap-section.only-work tr.lap-rest { display: none; }
+.hr-row .zone-stack-total { font-size: 0.68rem; white-space: nowrap; }

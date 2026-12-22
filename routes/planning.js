@@ -7,7 +7,7 @@ const {
   deleteCalendarEvent,
 } = require('../src/intervalsApi');
 const { getAthleteOptions } = require('../src/athletes');
-const { getChronicLoad, getPlannedCalendar, getPlannedCalendarWithRaces, getWorkoutLibrary, getActivityIntervals, getActivityNotes } = require('../src/planningData');
+const { getChronicLoad, getPlannedCalendar, getPlannedCalendarWithRaces, getWorkoutLibrary, getActivityIntervals, getActivityNotes, getActivityHeartRate } = require('../src/planningData');
 const { addDaysIso, todayIso } = require('../src/dateUtils');
 const { rowsToCsv } = require('../src/csvExport');
 const { resolveAthleteId } = require('../src/athleteSelection');
@@ -91,15 +91,26 @@ router.get('/api/planning/activity/:id/intervals', async (req, res) => {
   if (!apiKey) return res.status(400).json({ error: 'Clé API Intervals.icu manquante.' });
 
   try {
-    const { athleteId = '0', sportKey } = req.query;
-    const { intervals, zones } = await getActivityIntervals(apiKey, req.params.id, { athleteId, sportKey });
-    res.json({ intervals, zones });
+    const { athleteId = '0', sportKey, targets } = req.query;
+    const { intervals, zones, lapsSource } = await getActivityIntervals(apiKey, req.params.id, { athleteId, sportKey, targets });
+    res.json({ intervals, zones, lapsSource });
   } catch (e) {
     res.status(500).json({ error: e.message });
   }
 });
 
 // Notes de l'athlète sur une séance réalisée.
+// Courbe de FC d'une séance réalisée (section dépliable de l'analyse de séance).
+router.get('/api/planning/activity/:id/heartrate', async (req, res) => {
+  const apiKey = getApiKey();
+  if (!apiKey) return res.status(400).json({ error: 'Clé API Intervals.icu manquante.' });
+  try {
+    res.json({ series: await getActivityHeartRate(apiKey, req.params.id, req.query.athleteId || '0') });
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
 router.get('/api/planning/activity/:id/notes', async (req, res) => {
   const apiKey = getApiKey();
   if (!apiKey) return res.status(400).json({ error: 'Clé API Intervals.icu manquante.' });

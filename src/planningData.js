@@ -1,6 +1,7 @@
 'use strict';
 
-const { fetchIntervalsEvents, fetchCalendarEvents, fetchWorkoutLibrary, fetchWorkoutFolders, fetchActivity, fetchActivityIntervals, fetchActivityMessages, fetchAthleteProfile } = require('./intervalsApi');
+const { fetchIntervalsEvents, fetchCalendarEvents, fetchWorkoutLibrary, fetchWorkoutFolders, fetchActivity, fetchActivityIntervals, fetchActivityStreams, fetchActivityMessages, fetchAthleteProfile } = require('./intervalsApi');
+const { sanitizeTargets, rebuildLaps, splitByKm, splitLongRestLaps } = require('./lapDetection');
 const { prepareActivities, calculatePlanningTargets, effectiveRpeForPlanned } = require('./calculations');
 const { dateOnly, addDaysIso, weekStartMonday, todayIso, compareIso } = require('./dateUtils');
 const { fmtTime } = require('./format');
@@ -139,6 +140,7 @@ async function getPlannedCalendar(apiKey, athleteId, start, end) {
       realElevationM: real ? real.total_elevation_gain : null,
       realAvgSpeedMs: real && Number.isFinite(real.average_speed) ? real.average_speed : null,
       realAvgWatts: real && Number.isFinite(real.icu_average_watts) ? Math.round(real.icu_average_watts) : null,
+      realAvgHr: real && Number.isFinite(real.average_heartrate) ? Math.round(real.average_heartrate) : null,
       realNormPower: real && Number.isFinite(real.icu_weighted_avg_watts) ? Math.round(real.icu_weighted_avg_watts) : null,
       realNote: real ? real.description || '' : '',
       noteAuthorId: real ? noteAuthorId(real) : null,
@@ -172,6 +174,7 @@ async function getPlannedCalendar(apiKey, athleteId, start, end) {
       realElevationM: a.total_elevation_gain ?? null,
       realAvgSpeedMs: Number.isFinite(a.average_speed) ? a.average_speed : null,
       realAvgWatts: Number.isFinite(a.icu_average_watts) ? Math.round(a.icu_average_watts) : null,
+      realAvgHr: Number.isFinite(a.average_heartrate) ? Math.round(a.average_heartrate) : null,
       realNormPower: Number.isFinite(a.icu_weighted_avg_watts) ? Math.round(a.icu_weighted_avg_watts) : null,
       realNote: a.description || '',
       noteAuthorId: noteAuthorId(a),
@@ -292,19 +295,59 @@ function estimateAvgWatts({ sportKey, weightKg, distanceM, elevationGainM, movin
  * (seulement le gain net) : `elevationLossM` est donc une approximation à partir de la pente
  * moyenne quand elle est négative (descente nette sur l'intervalle).
  */
-async function getActivityIntervals(apiKey, activityId, { athleteId = '0', sportKey } = {}) {
+async function getActivityIntervals(apiKey, activityId, { athleteId = '0', sportKey, targets: rawTargets } = {}) {
   const [raw, profile, activity] = await Promise.all([
     fetchActivityIntervals(apiKey, activityId),
     fetchAthleteProfile(apiKey, athleteId).catch(() => null),
     fetchActivity(apiKey, activityId).catch(() => null),
   ]);
-  const list = (raw && Array.isArray(raw.icu_intervals) ? raw.icu_intervals : []).filter(
+  let list = (raw && Array.isArray(raw.icu_intervals) ? raw.icu_intervals : []).filter(
     (iv) => NUM(iv.distance, 0) > 0 || NUM(iv.moving_time, 0) > 0
   );
+  // Tours recalculés indépendamment de la montre (tours auto…), voir lapDetection.js :
+  //  - séance avec répétitions prévues : répétitions retrouvées, échauffement / récups / retour au
+  //    calme redécoupés au km quand ils dépassent 1 km ;
+  //  - course sans répétition prévue : un tour par km.
+  let lapsSource = 'intervals';
+  const targets = sanitizeTargets(rawTargets);
+  const isRun = sportKey === 'Run';
+  let streams;
+  const getStreams = async () => {
+    if (streams === undefined) {
+      streams = await fetchActivityStreams(apiKey, activityId, ['time', 'velocity_smooth', 'ga_velocity', 'distance', 'altitude', 'heartrate', 'watts']);
+    }
+    return streams;
+  };
+  if (targets.length) {
+    const r = await rebuildLaps(list, targets, getStreams);
+    lapsSource = r.source;
+    if (r.laps) {
+      list = r.laps;
+      try {
+        list = splitLongRestLaps(await getStreams(), list);
+      } catch (e) {
+        // flux indisponible : portions gardées en un seul tour
+      }
+    }
+  }
+  if (lapsSource !== 'recalcules' && isRun) {
+    // Pas de répétitions prévues, ou répétitions non retrouvées : un tour par km.
+    try {
+      const st = await getStreams();
+      const n = Array.isArray(st.time) ? st.time.length : 0;
+      const km = n > 1 && Array.isArray(st.velocity_smooth) ? splitByKm(st, 0, n - 1, null) : [];
+      if (km.length) {
+        list = km;
+        lapsSource = 'km';
+      }
+    } catch (e) {
+      // flux indisponible : tours d'Intervals.icu
+    }
+  }
   const weightKg = profile && Number.isFinite(profile.icu_weight) ? profile.icu_weight : null;
   // Temps par zone de l'activité + palier de chaque intervalle (non bloquant : le tableau reste
   // affiché si le calcul échoue).
-  const zones = await realizedActivityZones(apiKey, activity, profile, list).catch(() => null);
+  const zones = await realizedActivityZones(apiKey, activity, profile, list, { targets: targets.length ? targets : null }).catch(() => null);
   const intervalZones = zones ? zones.intervalZones : [];
   const intervalBases = zones ? zones.intervalBases : [];
   if (zones) {
@@ -326,6 +369,9 @@ async function getActivityIntervals(apiKey, activityId, { athleteId = '0', sport
     return {
       index: i + 1,
       typeLabel: INTERVAL_TYPE_LABELS[iv.type] || '',
+      type: iv.type || null,
+      startIndex: Number.isInteger(iv.start_index) ? iv.start_index : null,
+      endIndex: Number.isInteger(iv.end_index) ? iv.end_index : null,
       distanceM,
       movingTime,
       elevationGainM,
@@ -341,10 +387,46 @@ async function getActivityIntervals(apiKey, activityId, { athleteId = '0', sport
       zoneBasis: intervalBases[i] ?? null, // CAP : pace (plat) | gap | watts (intervalle vallonné)
     };
   });
-  return { intervals, zones };
+  return { intervals, zones, lapsSource };
+}
+
+/**
+ * Courbe de FC d'une activité pour l'analyse de séance, réduite à ~400 points : le point j
+ * correspond à l'échantillon j × step des flux (mêmes indices que start_index / end_index des tours).
+ * { step, time: [s], hr: [bpm], zones: [bornes hautes bpm] | null } ou null sans flux de FC.
+ */
+async function getActivityHeartRate(apiKey, activityId, athleteId = '0') {
+  const [st, activity, profile] = await Promise.all([
+    fetchActivityStreams(apiKey, activityId, ['time', 'heartrate']),
+    fetchActivity(apiKey, activityId).catch(() => null),
+    fetchAthleteProfile(apiKey, athleteId).catch(() => null),
+  ]);
+  // Zones FC (bornes hautes en bpm) : figées sur l'activité, sinon réglage du sport de l'athlète.
+  let zones = activity && Array.isArray(activity.icu_hr_zones) && activity.icu_hr_zones.length ? activity.icu_hr_zones : null;
+  if (!zones && profile && Array.isArray(profile.sportSettings)) {
+    const type = (activity && activity.type) || 'Run';
+    const set = profile.sportSettings.find((x) => Array.isArray(x.types) && x.types.includes(type))
+      || profile.sportSettings.find((x) => Array.isArray(x.types) && x.types.includes('Run'));
+    if (set && Array.isArray(set.hr_zones) && set.hr_zones.length) zones = set.hr_zones;
+  }
+  const time = Array.isArray(st.time) ? st.time : null;
+  const hr = Array.isArray(st.heartrate) ? st.heartrate : null;
+  if (!time || !hr || !hr.some((v) => v > 0)) return null;
+  const n = Math.min(time.length, hr.length);
+  const step = Math.max(1, Math.ceil(n / 400));
+  const out = { step, time: [], hr: [], zones: zones ? zones.map(Number).filter((z) => z > 0) : null };
+  for (let i = 0; i < n; i += step) {
+    let sum = 0;
+    let cnt = 0;
+    for (let k = i; k < Math.min(n, i + step); k++) if (hr[k] > 0) { sum += hr[k]; cnt++; }
+    out.time.push(time[i]);
+    out.hr.push(cnt ? Math.round(sum / cnt) : null);
+  }
+  return out;
 }
 
 module.exports = {
+  getActivityHeartRate,
   getChronicLoad,
   getPlannedCalendar,
   getPlannedCalendarWithRaces,
