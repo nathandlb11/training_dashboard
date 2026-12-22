@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <%- include('partials/head', { pageTitle: 'Comptes — CAP' }) %>
+</head>
+<body>
+  <%- include('partials/nav') %>
+
+  <main class="accounts-page">
+    <div class="dash-header"><h1>Comptes</h1></div>
+    <% if (!canManage) { %>
+      <div class="alert alert-info">Définis <code>DASHBOARD_USER</code> et <code>DASHBOARD_PASS</code>, puis connecte-toi pour gérer les comptes de tes coachés.</div>
+    <% } else { %>
+      <% if (!hasStore) { %>
+        <div class="alert alert-warning">Relie une base Upstash au projet dans Vercel, onglet Storage, pour créer des comptes. La base Redis actuelle ne garde rien après une panne.</div>
+      <% } %>
+      <section class="card race-list">
+        <h2 class="card-title">Tes coachés</h2>
+        <div id="accountRows" aria-live="polite"><p class="caption">Chargement…</p></div>
+      </section>
+      <p class="caption">Un coaché voit seulement ses données. Il peut déplacer ses séances et gérer ses parcours.</p>
+
+      <div class="modal-overlay" id="accountModal" role="dialog" aria-modal="true" aria-labelledby="accountModalTitle">
+        <div class="modal-dialog">
+          <p class="modal-title" id="accountModalTitle"></p>
+          <div id="accountModalBody"></div>
+        </div>
+      </div>
+      <script>window.__ACCOUNTS__ = <%- JSON.stringify({ hasStore, inviteDays }) %>;</script>
+      <script defer src="/js/accounts.js?v=<%= assetV %>"></script>
+    <% } %>
+  </main>
+</body>
+</html>

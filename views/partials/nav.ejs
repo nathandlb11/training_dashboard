@@ -51,9 +51,14 @@
           <svg class="athlete-caret" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
         </label>
       <% } %>
+      <% if (typeof isCoach !== 'undefined' && isCoach) { %>
+        <a class="icon-btn accounts-link<%= currentPath === '/comptes' ? ' active' : '' %>" href="/comptes" title="Comptes des coachés" aria-label="Comptes des coachés">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="8" r="3.5"></circle><path d="M2.5 20v-1a5 5 0 0 1 5-5h3a5 5 0 0 1 5 5v1"></path><path d="M19 8v6M16 11h6"></path></svg>
+        </a>
+      <% } %>
       <% if (typeof dashboardAuthEnabled !== 'undefined' && dashboardAuthEnabled) { %>
         <form method="POST" action="/logout" style="margin:0;">
-          <button type="submit" class="btn-ghost btn-sm">Déconnexion</button>
+          <button type="submit" class="btn-ghost btn-sm logout-btn" title="Déconnexion"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"></path><path d="M16 17l5-5-5-5M21 12H9"></path></svg><span>Déconnexion</span></button>
         </form>
       <% } %>
     </div>

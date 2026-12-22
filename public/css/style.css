@@ -2629,3 +2629,24 @@ strong.race-countdown { font-size: 2.2rem; font-weight: 700; color: var(--accent
   .pending-banner { flex-wrap: wrap; }
   .pending-banner #pendingCount { flex: 1 1 100%; }
 }
+
+/* Comptes des coachés et page d'invitation */
+.accounts-link { display: inline-grid; place-items: center; flex: none; text-decoration: none; }
+.accounts-link.active { color: var(--accent); border-color: var(--accent); }
+.accounts-page { max-width: 760px; }
+.account-active { color: var(--green); }
+.account-expired, .account-suspended { color: var(--orange); }
+.account-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 14px 0; }
+.login-page { max-width: 380px; margin: calc(80px + env(safe-area-inset-top, 0px)) auto 0; }
+.login-page .brand-mark { margin-bottom: 14px; }
+.login-page h1 { font-size: 1.25rem; }
+.login-page form { display: flex; flex-direction: column; gap: 14px; margin-top: 16px; }
+.login-page .field input, .accounts-page .field input { width: 100%; }
+@media (max-width: 480px) { .login-page { padding-inline: 16px; } }
+/* Téléphone : « Déconnexion » en icône, pour laisser la place au nom de l'athlète */
+.logout-btn svg { display: none; }
+@media (max-width: 640px) {
+  .logout-btn { display: inline-grid; place-items: center; min-width: 38px; padding: 6px 10px; }
+  .logout-btn svg { display: block; }
+  .logout-btn span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+}

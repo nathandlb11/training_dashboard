@@ -69,19 +69,30 @@ authentification n'est demandée (comportement inchangé). Les identifiants ne
 sont jamais envoyés au navigateur ; en local, place-les dans `.env` (non
 commité) ; sur Vercel, dans les variables d'environnement du projet.
 
-### Compte athlète
+### Comptes des coachés
 
-Un second compte peut être ouvert à un athlète suivi (en plus des deux variables ci-dessus) :
-```
-ATHLETE_USER=...
-ATHLETE_PASS=...
-ATHLETE_ID=i123456   # son identifiant Intervals.icu
-```
-Il ne voit que ses propres données, dans une vue allégée : pas de graphiques dans le calendrier, pas de
+Connecté avec le compte principal, ouvre la page « Comptes » (icône en haut à droite) :
+
+1. « Créer » à côté d'un athlète Intervals.icu, puis choisis son identifiant.
+2. Envoie-lui le lien d'invitation affiché. Il est valable 7 jours et sert une seule fois.
+3. Le coaché choisit son mot de passe et arrive sur son calendrier.
+
+« Gérer » permet d'envoyer un nouveau lien (mot de passe oublié), de suspendre ou de supprimer le compte.
+Une suspension ou un nouveau mot de passe ferme les sessions ouvertes en 15 secondes au plus.
+
+Un coaché ne voit que ses propres données, dans une vue allégée : pas de graphiques dans le calendrier, pas de
 KPI, d'ACWR, de TRIMP ni d'Efficiency Factor dans le dashboard, pas de tests dans l'onglet Athlète. Il peut déplacer ses séances
 (glisser-déposer, ou date dans la fiche de la séance) et gérer sa bibliothèque de parcours. Il ne peut
 ni ajouter, modifier ou supprimer une séance, ni changer ses réglages. Ces droits sont contrôlés par
-le serveur (`src/access.js`) : toute action non prévue est refusée. Changer `ATHLETE_PASS` ferme ses sessions.
+le serveur (`src/access.js`) : toute action non prévue est refusée.
+
+**Stockage** (`src/accountStore.js`) : sur Vercel, une base **Upstash** est nécessaire. La base « Redis »
+gratuite (`REDIS_URL`) n'écrit rien sur disque : elle est refusée pour les comptes. Si le projet a déjà
+`REDIS_URL`, relie Upstash avec le préfixe `UPSTASH`. En local, les comptes sont dans `data/accounts.json`
+(non versionné), séparés de ceux en ligne. Mots de passe et liens ne sont gardés que sous forme d'empreinte.
+
+L'ancien compte unique `ATHLETE_USER` / `ATHLETE_PASS` / `ATHLETE_ID` marche encore, avec les mêmes droits :
+supprime ces variables quand le nouveau compte fonctionne. Changer `ATHLETE_PASS` ferme ses sessions.
 
 Dès que des identifiants sont configurés, toute l'API exige une session. Seules les données du
 widget iOS acceptent aussi `WIDGET_TOKEN` ; sans ce token, `/api/widget-data` reste lisible par tous :
@@ -180,7 +191,7 @@ appels (flux et intervalles) par sortie CAP pour le graphique des zones d'allure
 journalier d'Intervals.icu est vite dépassé. Pour l'éviter, relie une base Redis au
 projet (Vercel → Storage, offre gratuite). Ses variables sont reconnues automatiquement :
 `REDIS_URL` (base « Redis ») ou `UPSTASH_REDIS_REST_URL` / `UPSTASH_REDIS_REST_TOKEN`
-(base « Upstash », aussi `KV_REST_API_URL` / `KV_REST_API_TOKEN`). Sans elles, l'appli
+(base « Upstash », aussi `KV_REST_API_URL` / `KV_REST_API_TOKEN`, avec ou sans le préfixe `UPSTASH_`). Sans elles, l'appli
 fonctionne avec son seul cache local. Une base injoignable ne bloque rien : l'appli s'en passe.
 
 - Réponses de l'API : de 10 min (activités, calendrier) à 6 h (profil, courbes).

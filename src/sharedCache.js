@@ -10,7 +10,7 @@
  * Variables d'environnement (créées automatiquement par l'intégration choisie sur Vercel) :
  *   REDIS_URL                                           base « Redis », connexion directe
  *   UPSTASH_REDIS_REST_URL / UPSTASH_REDIS_REST_TOKEN   base « Upstash », API REST (prioritaire)
- *   (ou KV_REST_API_URL / KV_REST_API_TOKEN)
+ *   (ou KV_REST_API_URL / KV_REST_API_TOKEN, avec ou sans le préfixe UPSTASH_)
  * Absentes : toutes les fonctions deviennent des no-op (le cache mémoire local reste seul actif).
  *
  * Toute erreur Redis est silencieuse : le cache n'est qu'une optimisation, on retombe sur l'API.
@@ -20,8 +20,8 @@ const crypto = require('crypto');
 const zlib = require('zlib');
 const axios = require('axios');
 
-const URL = (process.env.UPSTASH_REDIS_REST_URL || process.env.KV_REST_API_URL || '').replace(/\/+$/, '');
-const TOKEN = process.env.UPSTASH_REDIS_REST_TOKEN || process.env.KV_REST_API_TOKEN || '';
+const URL = (process.env.UPSTASH_REDIS_REST_URL || process.env.KV_REST_API_URL || process.env.UPSTASH_KV_REST_API_URL || '').replace(/\/+$/, '');
+const TOKEN = process.env.UPSTASH_REDIS_REST_TOKEN || process.env.KV_REST_API_TOKEN || process.env.UPSTASH_KV_REST_API_TOKEN || '';
 const TCP_URL = process.env.REDIS_URL || '';
 const PREFIX = 'td:';
 const TIMEOUT_MS = 2500;
@@ -29,6 +29,8 @@ const DOWN_MS = 15000; // base injoignable : le cache s'en passe pendant ce dél
 
 const useRest = Boolean(URL && TOKEN);
 const enabled = () => useRest || Boolean(TCP_URL);
+/** Base qui écrit sur disque : Upstash. La base « Redis » gratuite perd tout en cas de panne. */
+const durable = () => useRest;
 
 const keyHash = (apiKey) => crypto.createHash('sha256').update(String(apiKey)).digest('hex').slice(0, 16);
 
@@ -182,4 +184,4 @@ async function hashSetMany(apiKey, name, entries, ttlSec) {
   await command(['EXPIRE', key, String(ttlSec)]);
 }
 
-module.exports = { enabled, PREFIX, strictCommand, encode, decode, keyHash, getVersioned, setVersioned, bumpVersion, setLast, getLast, hashGetMany, hashSetMany };
+module.exports = { enabled, durable, PREFIX, strictCommand, encode, decode, keyHash, getVersioned, setVersioned, bumpVersion, setLast, getLast, hashGetMany, hashSetMany };

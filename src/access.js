@@ -3,18 +3,21 @@
 /**
  * Comptes de connexion et droits.
  *  - compte principal (DASHBOARD_USER / DASHBOARD_PASS) : accès complet, tous les athlètes ;
- *  - compte athlète (ATHLETE_USER / ATHLETE_PASS / ATHLETE_ID), facultatif : ses seules données, en
- *    lecture, plus le déplacement de ses séances et sa bibliothèque de parcours.
+ *  - comptes des coachés, créés dans l'onglet Comptes (accountStore.js) : leurs seules données, en
+ *    lecture, plus le déplacement de leurs séances et leur bibliothèque de parcours ;
+ *  - ancien compte athlète (ATHLETE_USER / ATHLETE_PASS / ATHLETE_ID), facultatif : mêmes droits.
  * Les droits sont appliqués ici, côté serveur ; l'interface ne fait que masquer ce qui est refusé.
  */
 const crypto = require('crypto');
 const express = require('express');
 const { fetchActivity } = require('./intervalsApi');
 const { getHeatmapActivities } = require('./heatmapData');
+const accountStore = require('./accountStore');
 
 /** Empreinte du mot de passe, incluse dans la session athlète : le changer ferme ses sessions. */
 const fingerprint = (pass) => crypto.createHash('sha256').update(`session:${pass}`).digest('base64url').slice(0, 16);
 
+/** Comptes définis par les variables d'environnement. */
 function accounts() {
   const { DASHBOARD_USER, DASHBOARD_PASS, ATHLETE_USER, ATHLETE_PASS, ATHLETE_ID } = process.env;
   if (!DASHBOARD_USER || !DASHBOARD_PASS) return []; // pas d'authentification
@@ -31,7 +34,30 @@ if ((process.env.ATHLETE_USER || process.env.ATHLETE_PASS) && !accounts().some((
 }
 
 const sessionFor = (account) => ({ u: account.user, ...(account.key ? { k: account.key } : {}) });
-const accountOf = (session) => (session && accounts().find((a) => a.user === session.u && (a.key || undefined) === session.k)) || null;
+const fromStore = (a) => ({ user: a.user, role: 'athlete', athleteId: a.athleteId, key: a.key });
+
+/** Compte d'une session. Lève une erreur si la base des comptes ne répond pas. */
+async function accountOf(session) {
+  if (!session || !accounts().length) return null;
+  const own = accounts().find((a) => a.user === session.u && (a.key || undefined) === session.k);
+  if (own) return own;
+  if (!session.k) return null;
+  const found = (await accountStore.list()).find((a) => a.user === session.u && a.key === session.k && !a.suspended);
+  return found ? fromStore(found) : null;
+}
+
+const same = (a, b) => crypto.timingSafeEqual(crypto.createHash('sha256').update(String(a)).digest(), crypto.createHash('sha256').update(String(b)).digest());
+
+/** Connexion : { account } ou { error }. Le compte principal ne dépend jamais de la base. */
+async function login(user, pass) {
+  const refused = { error: 'Identifiants invalides.' };
+  if (typeof user !== 'string' || typeof pass !== 'string' || !user || !pass) return refused;
+  const own = accounts().find((a) => same(user, a.user) && same(pass, a.pass));
+  if (own) return { account: own };
+  const found = await accountStore.verify(user, pass);
+  if (!found) return refused;
+  return found.suspended ? { error: 'Ton compte est suspendu. Contacte ton coach.' } : { account: fromStore(found) };
+}
 
 // ── Compte athlète : tout ce qui n'est pas listé est refusé ──────────────────────────────────
 const MOVE = /^\/planning\/event\/[\w-]+\/update$/;
@@ -93,4 +119,4 @@ function athleteGuard(req, res, next) {
   });
 }
 
-module.exports = { accounts, sessionFor, accountOf, athleteGuard };
+module.exports = { accounts, sessionFor, accountOf, fromStore, login, athleteGuard };

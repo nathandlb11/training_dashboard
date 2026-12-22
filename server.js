@@ -14,7 +14,9 @@ const athleteRoutes = require('./routes/athlete');
 const competitionRoutes = require('./routes/competition');
 const mapRoutes = require('./routes/map');
 const coachApiRoutes = require('./routes/coachApi');
-const { accounts, sessionFor, accountOf, athleteGuard } = require('./src/access');
+const accountRoutes = require('./routes/accounts');
+const accountStore = require('./src/accountStore');
+const { accounts, sessionFor, accountOf, fromStore, login, athleteGuard } = require('./src/access');
 
 const app = express();
 
@@ -118,8 +120,17 @@ function parseCookies(req) {
 }
 
 // Compte connecté. Un compte athlète ne voit que ses données : l'athlète demandé est toujours le sien.
-app.use((req, res, next) => {
-  req.account = authConfigured() ? accountOf(verifySession(parseCookies(req)[SESSION_COOKIE])) : null;
+const PUBLIC_PATHS = /^\/(login|logout|invitation\/[^/]+)\/?$/; // lisibles même si la base des comptes est en panne
+app.use(async (req, res, next) => {
+  req.account = null;
+  try {
+    if (authConfigured()) req.account = await accountOf(verifySession(parseCookies(req)[SESSION_COOKIE]));
+  } catch (e) {
+    const message = 'Ton compte ne peut pas être vérifié pour le moment. Réessaie dans un instant.';
+    if (req.path.startsWith('/api/')) return res.status(503).json({ error: message });
+    if (!PUBLIC_PATHS.test(req.path)) return res.status(503).send(message);
+  }
+  res.locals.isCoach = Boolean(req.account && req.account.role === 'coach');
   res.locals.readOnly = Boolean(req.account && req.account.role === 'athlete');
   if (res.locals.readOnly) req.query.athleteId = req.account.athleteId;
   next();
@@ -138,28 +149,58 @@ app.get('/login', (req, res) => {
   res.render('login', { error: null, next });
 });
 
-app.post('/login', (req, res) => {
+function openSession(req, res, account) {
+  const token = signSession({ ...sessionFor(account), exp: Date.now() + SESSION_MAX_AGE_MS });
+  res.cookie(SESSION_COOKIE, token, {
+    httpOnly: true,
+    sameSite: 'lax',
+    secure: req.secure,
+    maxAge: SESSION_MAX_AGE_MS,
+    path: '/',
+  });
+}
+
+app.post('/login', async (req, res) => {
   if (!authConfigured()) return res.redirect('/planning');
 
   const { username, password, next: nextUrl } = req.body;
   const safeNext = typeof nextUrl === 'string' && nextUrl.startsWith('/') ? nextUrl : '/planning';
 
-  const account = username && password
-    ? accounts().find((a) => timingSafeEqual(username, a.user) && timingSafeEqual(password, a.pass))
-    : null;
-  if (account) {
-    const token = signSession({ ...sessionFor(account), exp: Date.now() + SESSION_MAX_AGE_MS });
-    res.cookie(SESSION_COOKIE, token, {
-      httpOnly: true,
-      sameSite: 'lax',
-      secure: req.secure,
-      maxAge: SESSION_MAX_AGE_MS,
-      path: '/',
-    });
+  try {
+    const { account, error } = await login(username, password);
+    if (!account) return res.status(401).render('login', { error, next: safeNext });
+    openSession(req, res, account);
     return res.redirect(safeNext);
+  } catch (e) {
+    return res.status(503).render('login', { error: 'Connexion impossible pour le moment. Réessaie dans un instant.', next: safeNext });
   }
+});
 
-  return res.status(401).render('login', { error: 'Identifiants invalides.', next: safeNext });
+// Lien d'invitation d'un coaché : il choisit son mot de passe, puis il est connecté. L'ouvrir ne
+// l'use pas (les messageries ouvrent les liens pour en afficher un aperçu).
+async function renderInvitation(req, res, { status = 200, error = null } = {}) {
+  let account = null;
+  let unavailable = false;
+  try {
+    account = authConfigured() ? await accountStore.byInvite(req.params.token) : null;
+  } catch (e) {
+    unavailable = true;
+  }
+  res.set({ 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' });
+  res.status(unavailable ? 503 : account ? status : 410)
+    .render('invitation', { account, unavailable, error, coachHere: res.locals.isCoach, minPassword: accountStore.MIN_PASSWORD });
+}
+
+app.get('/invitation/:token', (req, res) => renderInvitation(req, res));
+
+app.post('/invitation/:token', async (req, res) => {
+  if (!authConfigured()) return renderInvitation(req, res);
+  try {
+    openSession(req, res, fromStore(await accountStore.acceptInvite(req.params.token, req.body.password)));
+    return res.redirect('/planning');
+  } catch (e) {
+    return renderInvitation(req, res, { status: e.status || 500, error: e.status ? e.message : "Le mot de passe n'a pas pu être enregistré. Réessaie." });
+  }
 });
 
 app.post('/logout', (req, res) => {
@@ -173,6 +214,7 @@ app.get('/planning', requireDashboardAuth);
 app.get('/athlete', requireDashboardAuth);
 app.get('/competition', requireDashboardAuth);
 app.get('/map', requireDashboardAuth);
+app.get('/comptes', requireDashboardAuth);
 
 // API pour Claude : contrôlée par son propre jeton, jamais par la session.
 app.use('/api/coach', coachApiRoutes);
@@ -190,6 +232,7 @@ app.use(planningRoutes);
 app.use(athleteRoutes);
 app.use(competitionRoutes);
 app.use(mapRoutes);
+app.use(accountRoutes);
 
 app.use((req, res) => {
   res.status(404).send('Page introuvable.');

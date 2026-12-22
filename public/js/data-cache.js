@@ -178,7 +178,7 @@
     const form = e.target;
     if (form && /\/logout$/.test(form.getAttribute('action') || '')) clear();
   }, true);
-  if (location.pathname === '/login') clear(); // au cas où la déconnexion n'a pas eu le temps de vider
+  if (/^\/(login$|invitation\/)/.test(location.pathname)) clear(); // au cas où la déconnexion n'a pas eu le temps de vider
 
   window.CapCache = { get, set, remove, clear, swr, setRefreshing, reportError };
 })();
