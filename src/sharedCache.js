@@ -1,14 +1,16 @@
 'use strict';
 
 /**
- * Cache partagé entre toutes les instances du serveur (Upstash Redis, API REST — aucune dépendance).
+ * Cache partagé entre toutes les instances du serveur (Redis).
  *
  * Sur Vercel, chaque instance serverless a sa propre mémoire et son propre /tmp, perdus à chaque
  * démarrage à froid : sans cache partagé, chaque instance refait tous les appels Intervals.icu
  * (dont ~1 à 2 appels de flux par sortie CAP), ce qui fait exploser le quota journalier.
  *
- * Variables d'environnement (créées automatiquement par l'intégration Upstash de Vercel) :
- *   UPSTASH_REDIS_REST_URL / UPSTASH_REDIS_REST_TOKEN  (ou KV_REST_API_URL / KV_REST_API_TOKEN)
+ * Variables d'environnement (créées automatiquement par l'intégration choisie sur Vercel) :
+ *   REDIS_URL                                           base « Redis », connexion directe
+ *   UPSTASH_REDIS_REST_URL / UPSTASH_REDIS_REST_TOKEN   base « Upstash », API REST (prioritaire)
+ *   (ou KV_REST_API_URL / KV_REST_API_TOKEN)
  * Absentes : toutes les fonctions deviennent des no-op (le cache mémoire local reste seul actif).
  *
  * Toute erreur Redis est silencieuse : le cache n'est qu'une optimisation, on retombe sur l'API.
@@ -20,15 +22,60 @@ const axios = require('axios');
 
 const URL = (process.env.UPSTASH_REDIS_REST_URL || process.env.KV_REST_API_URL || '').replace(/\/+$/, '');
 const TOKEN = process.env.UPSTASH_REDIS_REST_TOKEN || process.env.KV_REST_API_TOKEN || '';
+const TCP_URL = process.env.REDIS_URL || '';
 const PREFIX = 'td:';
 const TIMEOUT_MS = 2500;
+const DOWN_MS = 15000; // base injoignable : le cache s'en passe pendant ce délai, au lieu d'attendre à chaque lecture
 
-const enabled = () => Boolean(URL && TOKEN);
+const useRest = Boolean(URL && TOKEN);
+const enabled = () => useRest || Boolean(TCP_URL);
 
 const keyHash = (apiKey) => crypto.createHash('sha256').update(String(apiKey)).digest('hex').slice(0, 16);
 
+// ── Connexion directe (REDIS_URL) : une par instance, gardée d'une requête à l'autre ─────────────
+let connecting = null; // promesse du client connecté
+
+function drop(promise, client) {
+  if (connecting === promise) connecting = null;
+  try { client.destroy(); } catch (e) { /* déjà fermé */ }
+}
+
+function connect() {
+  if (connecting) return connecting;
+  const { createClient } = require('@redis/client');
+  const client = createClient({ url: TCP_URL, socket: { connectTimeout: TIMEOUT_MS, reconnectStrategy: false } });
+  const promise = client.connect().then(() => client);
+  connecting = promise;
+  // Connexion perdue (instance mise en veille par Vercel…) : la commande suivante en ouvre une autre.
+  client.on('error', () => drop(promise, client));
+  client.on('end', () => drop(promise, client));
+  promise.catch(() => drop(promise, client));
+  return promise;
+}
+
+async function tcpCommand(args, timeout) {
+  const { ErrorReply } = require('@redis/client');
+  for (let attempt = 0; ; attempt++) {
+    const reused = Boolean(connecting);
+    const promise = connect();
+    let timer;
+    try {
+      const late = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('délai dépassé')), timeout); });
+      return await Promise.race([promise.then((client) => client.sendCommand(args.map(String))), late]);
+    } catch (e) {
+      if (e instanceof ErrorReply) throw Object.assign(e, { fromRedis: true }); // la connexion est bonne
+      promise.then((client) => drop(promise, client), () => {});
+      if (connecting === promise) connecting = null;
+      if (!reused || attempt) throw e; // connexion gardée devenue muette : un second essai, sur une neuve
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+}
+
 /** Une commande Redis (ex. ['GET', 'k']) ; lève une erreur en cas d'échec (données à ne pas perdre). */
 async function strictCommand(args, timeout = TIMEOUT_MS) {
+  if (!useRest) return tcpCommand(args, timeout);
   const res = await axios.post(URL, args, {
     headers: { Authorization: `Bearer ${TOKEN}` },
     timeout,
@@ -39,11 +86,13 @@ async function strictCommand(args, timeout = TIMEOUT_MS) {
 }
 
 /** Même commande pour le cache : undefined en cas d'erreur / si désactivé. */
+let downUntil = 0;
 async function command(args) {
-  if (!enabled()) return undefined;
+  if (!enabled() || Date.now() < downUntil) return undefined;
   try {
     return await strictCommand(args);
   } catch (e) {
+    if (!useRest && !e.fromRedis) downUntil = Date.now() + DOWN_MS;
     console.warn('[sharedCache]', args[0], e.message);
     return undefined;
   }
@@ -96,6 +145,11 @@ async function bumpVersion(apiKey) {
   await command(['INCR', versionKey(apiKey)]);
 }
 
+/** Dernière valeur connue, gardée 30 jours et jamais invalidée : secours quand l'API ne répond pas. */
+const lastKey = (apiKey, name) => `${PREFIX}last:${name}:${keyHash(apiKey)}`;
+const setLast = (apiKey, name, value) => command(['SET', lastKey(apiKey, name), encode(value), 'EX', String(30 * 24 * 60 * 60)]);
+const getLast = async (apiKey, name) => decode(await command(['GET', lastKey(apiKey, name)]));
+
 // ---------------------------------------------------------------------------------------------
 // Résultats de calcul immuables (temps par zone d'une activité) : un hash par compte, lu et écrit
 // par lots (HMGET / HSET = une commande quel que soit le nombre d'activités).
@@ -128,4 +182,4 @@ async function hashSetMany(apiKey, name, entries, ttlSec) {
   await command(['EXPIRE', key, String(ttlSec)]);
 }
 
-module.exports = { enabled, PREFIX, strictCommand, encode, decode, keyHash, getVersioned, setVersioned, bumpVersion, hashGetMany, hashSetMany };
+module.exports = { enabled, PREFIX, strictCommand, encode, decode, keyHash, getVersioned, setVersioned, bumpVersion, setLast, getLast, hashGetMany, hashSetMany };

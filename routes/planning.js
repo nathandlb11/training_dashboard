@@ -12,7 +12,7 @@ const { addDaysIso, todayIso } = require('../src/dateUtils');
 const { rowsToCsv } = require('../src/csvExport');
 const { resolveAthleteId } = require('../src/athleteSelection');
 const { classifyPlannedSessions, buildRealizedZoneHistory } = require('../src/dashboardData');
-const { fetchAthleteProfile } = require('../src/intervalsApi');
+const { orElse, fetchAthleteProfile } = require('../src/intervalsApi');
 
 const router = express.Router();
 
@@ -193,7 +193,7 @@ router.post('/api/planning/classify-zones', express.json({ limit: '1mb' }), asyn
   if (!apiKey) return res.status(400).json({ error: 'Clé API Intervals.icu manquante.' });
   try {
     const { athleteId = '0', sessions = [] } = req.body || {};
-    const profile = await fetchAthleteProfile(apiKey, athleteId).catch(() => null);
+    const profile = await fetchAthleteProfile(apiKey, athleteId).catch(orElse(null));
     res.json({ zones: classifyPlannedSessions(profile, sessions.map((s) => ({ key: s.key, type: s.type, description: s.description }))) });
   } catch (e) {
     res.status(500).json({ error: e.message });

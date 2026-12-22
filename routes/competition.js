@@ -13,6 +13,7 @@ const { buildRaceAcwr } = require('../src/dashboardData');
 const { trailPredictionReport } = require('../src/trailPrediction');
 const { addRace, updateRace, listRaces } = require('../src/raceEvents');
 const { addDaysIso } = require('../src/dateUtils');
+const { orElse } = require('../src/intervalsApi');
 
 const router = express.Router();
 const getApiKey = () => process.env.INTERVALS_API_KEY || '';
@@ -44,7 +45,7 @@ router.get('/api/competition/data', async (req, res) => {
       listRaces(apiKey, athleteId, today, addDaysIso(today, 365)),
     ]);
     // L'ACWR ne doit jamais empêcher d'afficher la course et son chrono.
-    const acwr = r.goal ? await buildRaceAcwr(apiKey, athleteId, today, r.goal.date).catch(() => null) : null;
+    const acwr = r.goal ? await buildRaceAcwr(apiKey, athleteId, today, r.goal.date).catch(orElse(null)) : null;
     const days = (d) => Math.round((Date.parse(`${d}T00:00:00Z`) - Date.parse(`${today}T00:00:00Z`)) / 86400000);
     res.json({
       goal: r.goal,

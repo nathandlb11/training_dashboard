@@ -17,7 +17,7 @@
  * la charge : RPE × minutes (Foster) et charge Intervals.icu (calculée par Intervals.icu depuis
  * l'allure, la FC ou la puissance). L'écart entre les deux donne la fourchette.
  */
-const { fetchIntervalsEvents, fetchCalendarEvents, fetchAthleteProfile, fetchActivityIntervals } = require('./intervalsApi');
+const { orElse, fetchIntervalsEvents, fetchCalendarEvents, fetchAthleteProfile, fetchActivityIntervals } = require('./intervalsApi');
 const { addDaysIso, dateRangeIso, compareIso, dateOnly } = require('./dateUtils');
 const Calc = require('./athleteCalc');
 const sessionLoad = require('./sessionLoad.json');
@@ -239,8 +239,8 @@ async function predictRace(apiKey, athleteId, goal, today, form) {
   const from = addDaysIso(today, -WINDOW_DAYS);
   const [acts, events, profile] = await Promise.all([
     fetchIntervalsEvents(apiKey, from, today, athleteId),
-    fetchCalendarEvents(apiKey, from, goal.date, athleteId).catch(() => []),
-    fetchAthleteProfile(apiKey, athleteId).catch(() => null),
+    fetchCalendarEvents(apiKey, from, goal.date, athleteId).catch(orElse([])),
+    fetchAthleteProfile(apiKey, athleteId).catch(orElse(null)),
   ]);
   const settings = (profile && Array.isArray(profile.sportSettings) ? profile.sportSettings : []).find((s) => (s.types || []).includes('Run')) || {};
   const lthr = num(settings.lthr);
@@ -258,7 +258,7 @@ async function predictRace(apiKey, athleteId, goal, today, form) {
   const withBlocks = [];
   for (let i = 0; i < quality.length; i += 4) {
     const chunk = quality.slice(i, i + 4);
-    const res = await Promise.all(chunk.map((a) => fetchActivityIntervals(apiKey, a.id).then(workBlocks).catch(() => [])));
+    const res = await Promise.all(chunk.map((a) => fetchActivityIntervals(apiKey, a.id).then(workBlocks).catch(orElse([]))));
     chunk.forEach((a, k) => withBlocks.push({ a, blocks: res[k] }));
   }
 
@@ -431,7 +431,7 @@ const ROAD_DISTANCES = [
  * visée (sinon aujourd'hui), pour qu'une même distance donne le même chrono partout.
  */
 async function roadPredictions(apiKey, athleteId, today) {
-  const events = await fetchCalendarEvents(apiKey, addDaysIso(today, -WINDOW_DAYS), addDaysIso(today, 365), athleteId).catch(() => []);
+  const events = await fetchCalendarEvents(apiKey, addDaysIso(today, -WINDOW_DAYS), addDaysIso(today, 365), athleteId).catch(orElse([]));
   const goal = pickRaceGoal(raceEventsOf(events), today);
   const date = goal ? goal.date : today;
   const out = [];
@@ -440,7 +440,7 @@ async function roadPredictions(apiKey, athleteId, today) {
     const r = await predictRace(apiKey, athleteId, { date, name: d.label, type: 'Run', distanceM: d.distanceM }, today);
     if (r && r.prediction) out.push({ ...d, ...r.prediction });
   }
-  const profile = await fetchAthleteProfile(apiKey, athleteId).catch(() => null);
+  const profile = await fetchAthleteProfile(apiKey, athleteId).catch(orElse(null));
   const run = (profile && Array.isArray(profile.sportSettings) ? profile.sportSettings : []).find((s) => (s.types || []).includes('Run')) || {};
   return { goal: goal ? { name: goal.name, date: goal.date } : null, thresholdPace: num(run.threshold_pace) > 0 ? num(run.threshold_pace) : null, predictions: out };
 }

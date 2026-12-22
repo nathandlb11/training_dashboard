@@ -177,18 +177,20 @@ Code : `src/racePrediction.js`. Détail lisible par Claude : `GET /api/coach/pre
 Sur Vercel, la mémoire et `/tmp` de chaque instance sont perdus à chaque démarrage
 à froid. Sans cache partagé, chaque instance refait donc tous ses appels, dont 1 à 2
 appels (flux et intervalles) par sortie CAP pour le graphique des zones d'allure, et le quota
-journalier d'Intervals.icu est vite dépassé. Pour l'éviter, ajoute une base
-**Upstash Redis** au projet (Vercel → Storage / Marketplace → Upstash → Redis,
-offre gratuite). Les variables `UPSTASH_REDIS_REST_URL` /
-`UPSTASH_REDIS_REST_TOKEN` (ou `KV_REST_API_URL` / `KV_REST_API_TOKEN`) sont
-reconnues automatiquement. Sans elles, l'appli fonctionne comme avant avec son
-seul cache local.
+journalier d'Intervals.icu est vite dépassé. Pour l'éviter, relie une base Redis au
+projet (Vercel → Storage, offre gratuite). Ses variables sont reconnues automatiquement :
+`REDIS_URL` (base « Redis ») ou `UPSTASH_REDIS_REST_URL` / `UPSTASH_REDIS_REST_TOKEN`
+(base « Upstash », aussi `KV_REST_API_URL` / `KV_REST_API_TOKEN`). Sans elles, l'appli
+fonctionne avec son seul cache local. Une base injoignable ne bloque rien : l'appli s'en passe.
 
 - Réponses de l'API : de 10 min (activités, calendrier) à 6 h (profil, courbes).
   Toute écriture faite depuis l'appli (séance envoyée / modifiée / supprimée,
   réglages) invalide immédiatement le cache du compte sur toutes les instances.
 - Temps par zone calculés depuis les flux : conservés 90 jours. Une sortie n'est
-  téléchargée qu'une seule fois.
+  téléchargée qu'une seule fois. Une page en lit 40 au plus par ouverture, les plus récentes
+  d'abord ; les autres restent estimées et sont calculées aux ouvertures suivantes.
+- Quota épuisé (2500 requêtes par 15 min, 8000 par jour, remis à zéro à minuit UTC) : les pages
+  gardent les dernières données connues et affichent l'heure de retour, sans réessayer en boucle.
 - Zones d'allure CAP (Dashboard et calendrier) : calcul **par tour**. Chaque tour compte
   en entier dans la zone de son allure moyenne (VAP ou puissance s'il est vallonné) ;
   les pics d'allure ne sont plus comptés dans d'autres zones. Tour = intervalle

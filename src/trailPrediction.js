@@ -18,7 +18,7 @@
  *  5. Sans trail passé : estimation depuis l'allure seuil Intervals (VDOT sur la distance-effort,
  *     +10 % de technicité), signalée comme peu fiable.
  */
-const { fetchIntervalsEvents, fetchCalendarEvents, fetchAthleteProfile } = require('./intervalsApi');
+const { orElse, fetchIntervalsEvents, fetchCalendarEvents, fetchAthleteProfile } = require('./intervalsApi');
 const { addDaysIso, compareIso, dateOnly } = require('./dateUtils');
 const Calc = require('./athleteCalc');
 const { climbCost } = require('./routeCalc');
@@ -87,8 +87,8 @@ async function trailCandidates(apiKey, athleteId, today) {
   const from = addDaysIso(today, -LOOKBACK_DAYS);
   const yesterday = addDaysIso(today, -1);
   const [events, acts] = await Promise.all([
-    fetchCalendarEvents(apiKey, from, yesterday, athleteId).catch(() => []),
-    fetchIntervalsEvents(apiKey, from, yesterday, athleteId).catch(() => []),
+    fetchCalendarEvents(apiKey, from, yesterday, athleteId).catch(orElse([])),
+    fetchIntervalsEvents(apiKey, from, yesterday, athleteId).catch(orElse([])),
   ]);
   const runs = (acts || []).filter((a) => RUN_TYPES.has(a.type));
   const byId = new Map(runs.map((a) => [String(a.id), a]));
@@ -253,7 +253,7 @@ function predictTrail(route, races, today, thresholdSpeed = null) {
 async function trailPredictionReport(apiKey, athleteId, route, today, selection = {}) {
   const [all, profile] = await Promise.all([
     trailCandidates(apiKey, athleteId, today),
-    fetchAthleteProfile(apiKey, athleteId).catch(() => null),
+    fetchAthleteProfile(apiKey, athleteId).catch(orElse(null)),
   ]);
   const candidates = applySelection(all, selection);
   const run = profile && Array.isArray(profile.sportSettings)

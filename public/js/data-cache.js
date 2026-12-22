@@ -109,6 +109,30 @@
     if (badge) badge.classList.toggle('visible', refreshing > 0);
   }
 
+  // Quota Intervals.icu épuisé : dit une fois pour toute la page, jusqu'à la prochaine lecture réussie.
+  let quota = null;
+  let quotaStale = false;
+  function showQuota(message, stale) {
+    if (!quota) {
+      quota = document.createElement('div');
+      quota.className = 'quota-banner';
+      quota.setAttribute('role', 'status');
+      const main = document.querySelector('main') || document.body;
+      main.insertBefore(quota, main.firstChild);
+    }
+    quotaStale = quotaStale || stale;
+    quota.textContent = quotaStale ? `${message} En attendant, voici les dernières connues.` : message;
+  }
+  /** Signale un quota épuisé ; les autres erreurs restent à la page. `stale` : d'anciennes données sont affichées. */
+  function reportError(err, stale) {
+    if (err && /^Quota Intervals/.test(err.message)) showQuota(err.message, stale);
+  }
+  function hideQuota() {
+    if (quota) quota.remove();
+    quota = null;
+    quotaStale = false;
+  }
+
   /**
    * Affiche la donnée gardée (si elle existe et arrive avant la fraîche), puis la fraîche si elle diffère.
    * `apply(data, fromCache)` peut être appelé deux fois ; il doit ignorer lui-même une réponse périmée.
@@ -131,18 +155,21 @@
     return fresh.then(
       (data) => {
         freshDone = true;
+        hideQuota();
         const text = JSON.stringify(data);
         if (shown !== null) setRefreshing(false);
         if (text !== shown) apply(data, false);
         set(key, text);
         return data;
       },
-      (err) => {
+      // Un refus peut arriver avant la lecture du cache : on l'attend, pour afficher quand même ce qu'on a.
+      (err) => cached.then(() => {
         freshDone = true;
         if (shown !== null) setRefreshing(false);
         if (err && typeof err === 'object') err.shownFromCache = shown !== null;
+        reportError(err, shown !== null);
         throw err;
-      }
+      })
     ).finally(() => cached);
   }
 
@@ -153,5 +180,5 @@
   }, true);
   if (location.pathname === '/login') clear(); // au cas où la déconnexion n'a pas eu le temps de vider
 
-  window.CapCache = { get, set, remove, clear, swr, setRefreshing };
+  window.CapCache = { get, set, remove, clear, swr, setRefreshing, reportError };
 })();

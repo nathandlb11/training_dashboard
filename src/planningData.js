@@ -1,6 +1,6 @@
 'use strict';
 
-const { fetchIntervalsEvents, fetchCalendarEvents, fetchWorkoutLibrary, fetchWorkoutFolders, fetchActivity, fetchActivityIntervals, fetchActivityStreams, fetchActivityMessages, fetchAthleteProfile } = require('./intervalsApi');
+const { orElse, fetchIntervalsEvents, fetchCalendarEvents, fetchWorkoutLibrary, fetchWorkoutFolders, fetchActivity, fetchActivityIntervals, fetchActivityStreams, fetchActivityMessages, fetchAthleteProfile } = require('./intervalsApi');
 const { sanitizeTargets, rebuildLaps, splitByKm, splitLongRestLaps } = require('./lapDetection');
 const { prepareActivities, calculatePlanningTargets, effectiveRpeForPlanned } = require('./calculations');
 const { dateOnly, addDaysIso, weekStartMonday, todayIso, compareIso } = require('./dateUtils');
@@ -64,7 +64,7 @@ async function getPlannedCalendar(apiKey, athleteId, start, end, { races = false
   const [raw, rawActivities, profile] = await Promise.all([
     fetchCalendarEvents(apiKey, start, end, athleteId),
     fetchIntervalsEvents(apiKey, start, end, athleteId),
-    fetchAthleteProfile(apiKey, athleteId).catch(() => null),
+    fetchAthleteProfile(apiKey, athleteId).catch(orElse(null)),
   ]);
   const df = prepareActivities(rawActivities);
   const dfById = new Map(df.filter((a) => a.id != null).map((a) => [String(a.id), a]));
@@ -291,8 +291,8 @@ function estimateAvgWatts({ sportKey, weightKg, distanceM, elevationGainM, movin
 async function getActivityIntervals(apiKey, activityId, { athleteId = '0', sportKey, targets: rawTargets } = {}) {
   const [raw, profile, activity] = await Promise.all([
     fetchActivityIntervals(apiKey, activityId),
-    fetchAthleteProfile(apiKey, athleteId).catch(() => null),
-    fetchActivity(apiKey, activityId).catch(() => null),
+    fetchAthleteProfile(apiKey, athleteId).catch(orElse(null)),
+    fetchActivity(apiKey, activityId).catch(orElse(null)),
   ]);
   let list = (raw && Array.isArray(raw.icu_intervals) ? raw.icu_intervals : []).filter(
     (iv) => NUM(iv.distance, 0) > 0 || NUM(iv.moving_time, 0) > 0
@@ -340,7 +340,7 @@ async function getActivityIntervals(apiKey, activityId, { athleteId = '0', sport
   const weightKg = profile && Number.isFinite(profile.icu_weight) ? profile.icu_weight : null;
   // Temps par zone de l'activité + palier de chaque intervalle (non bloquant : le tableau reste
   // affiché si le calcul échoue).
-  const zones = await realizedActivityZones(apiKey, activity, profile, list, { targets: targets.length ? targets : null }).catch(() => null);
+  const zones = await realizedActivityZones(apiKey, activity, profile, list, { targets: targets.length ? targets : null }).catch(orElse(null));
   const intervalZones = zones ? zones.intervalZones : [];
   const intervalBases = zones ? zones.intervalBases : [];
   if (zones) {
@@ -391,8 +391,8 @@ async function getActivityIntervals(apiKey, activityId, { athleteId = '0', sport
 async function getActivityHeartRate(apiKey, activityId, athleteId = '0') {
   const [st, activity, profile] = await Promise.all([
     fetchActivityStreams(apiKey, activityId, ['time', 'heartrate']),
-    fetchActivity(apiKey, activityId).catch(() => null),
-    fetchAthleteProfile(apiKey, athleteId).catch(() => null),
+    fetchActivity(apiKey, activityId).catch(orElse(null)),
+    fetchAthleteProfile(apiKey, athleteId).catch(orElse(null)),
   ]);
   // Zones FC (bornes hautes en bpm) : figées sur l'activité, sinon réglage du sport de l'athlète.
   let zones = activity && Array.isArray(activity.icu_hr_zones) && activity.icu_hr_zones.length ? activity.icu_hr_zones : null;

@@ -1567,6 +1567,12 @@ main,
 }
 .cache-refresh-badge.visible { opacity: 1; transform: none; }
 .cache-refresh-badge .load-spinner { width: 12px; height: 12px; }
+.quota-banner {
+  margin: 0 0 14px; padding: 10px 14px; border-radius: var(--radius-sm);
+  background: var(--panel-2); border: 1px solid var(--border-strong); border-left: 3px solid var(--orange);
+  color: var(--text); font-size: 0.9rem;
+}
+.planning-page > .quota-banner { margin-top: 14px; }
 
 /* ════════════════════════════════════════════════════════════════════════════════════════════
    Thème CAP — esprit « wearable » : noir profond, cartes bleu nuit, libellés en capitales

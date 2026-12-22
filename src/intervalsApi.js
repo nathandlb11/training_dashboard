@@ -97,6 +97,24 @@ async function invalidateAll(apiKey) {
 }
 
 const MAX_RATE_LIMIT_RETRIES = 4;
+const MAX_RATE_LIMIT_WAIT_S = 10; // au-delà, inutile de faire patienter : le quota est épuisé
+const QUOTA_PROBE_MS = 60 * 1000; // quota épuisé : une nouvelle tentative par minute au plus
+
+// ── Quota épuisé (2500 requêtes par 15 min, 8000 par jour) ───────────────────────────────────────
+let quotaBlock = null; // { until, error } : lectures refusées d'office jusque-là
+
+function quotaError(retryAfterS) {
+  const at = new Date(Date.now() + retryAfterS * 1000);
+  const time = at.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Paris' });
+  return Object.assign(new Error(`Quota Intervals.icu atteint : les données reviennent vers ${time}.`), { quota: true });
+}
+
+/** Pour `.catch(orElse(valeur))` : valeur de repli, sauf si le quota est épuisé. Des données
+ * incomplètes remplaceraient alors les dernières données connues, gardées par le navigateur. */
+const orElse = (value) => (e) => {
+  if (e && e.quota) throw e;
+  return value;
+};
 
 // Lectures identiques en cours (même chemin, mêmes paramètres, même clé) : une seule requête réseau,
 // partagée. Évite de doubler les appels quand plusieurs calculs (ou plusieurs pages ouvertes en même
@@ -120,6 +138,8 @@ async function rawIntervalsApiRequest(method, path, apiKey, { params, data, time
   }
 
   const url = `${INTERVALS_API_BASE}${path}`;
+  const isRead = String(method).toUpperCase() === 'GET';
+  if (isRead && quotaBlock && Date.now() < quotaBlock.until) throw quotaBlock.error;
 
   try {
     let response;
@@ -135,9 +155,15 @@ async function rawIntervalsApiRequest(method, path, apiKey, { params, data, time
         auth: { username: 'API_KEY', password: apiKey },
         validateStatus: () => true,
       });
-      if (response.status !== 429 || String(method).toUpperCase() !== 'GET' || attempt >= MAX_RATE_LIMIT_RETRIES) break;
-      const retryAfterS = Number(response.headers && response.headers['retry-after']);
-      const waitMs = Number.isFinite(retryAfterS) && retryAfterS > 0 ? Math.min(retryAfterS * 1000, 10000) : 700 * (attempt + 1);
+      if (response.status !== 429) break;
+      const retryAfterS = Number((response.headers && response.headers['retry-after']) || (response.data && response.data.retry_after_seconds)) || 0;
+      if (retryAfterS > MAX_RATE_LIMIT_WAIT_S) {
+        const error = quotaError(retryAfterS);
+        quotaBlock = { until: Date.now() + Math.min(retryAfterS * 1000, QUOTA_PROBE_MS), error };
+        throw error;
+      }
+      if (!isRead || attempt >= MAX_RATE_LIMIT_RETRIES) break;
+      const waitMs = retryAfterS > 0 ? retryAfterS * 1000 : 700 * (attempt + 1);
       await new Promise((resolve) => setTimeout(resolve, waitMs));
     }
 
@@ -160,9 +186,16 @@ async function rawIntervalsApiRequest(method, path, apiKey, { params, data, time
 
 /** Récupère la liste des athlètes accessibles (soi-même + athlètes coachés). */
 function fetchAthleteSummary(apiKey) {
-  return cachedRead(apiKey, ['athlete-summary', apiKey], TTL.athleteSummary, () =>
-    intervalsApiRequest('GET', '/athlete/0/athlete-summary.json', apiKey)
-  );
+  return cachedRead(apiKey, ['athlete-summary', apiKey], TTL.athleteSummary, async () => {
+    const summary = await intervalsApiRequest('GET', '/athlete/0/athlete-summary.json', apiKey);
+    sharedCache.setLast(apiKey, 'athletes', summary).catch(() => {});
+    return summary;
+  }).catch(async (e) => {
+    // API injoignable ou quota épuisé : dernière liste connue, pour garder l'athlète sélectionné.
+    const last = await sharedCache.getLast(apiKey, 'athletes');
+    if (last === undefined) throw e;
+    return last;
+  });
 }
 
 /** Récupère les activités réalisées sur une période. */
@@ -316,6 +349,7 @@ function fetchWellness(apiKey, oldest, newest, athleteId = '0') {
 }
 
 module.exports = {
+  orElse,
   intervalsApiRequest,
   fetchAthleteSummary,
   fetchIntervalsEvents,

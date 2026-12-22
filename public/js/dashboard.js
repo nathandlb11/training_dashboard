@@ -143,7 +143,9 @@
       pace = (await getJson(`/api/dashboard/pace-zones?${new URLSearchParams(params).toString()}`)).paceZoneChart;
     } catch (e) {
       // Graphique alors limité au vélo, comme quand l'allure n'est pas disponible (sauf s'il en avait déjà).
-      if (seq === requestSeq && shown.paceZonePending) applyPace(shown, null);
+      const known = shown.paceZonePending ? await CapCache.get(`${key}:pace`) : undefined;
+      if (seq === requestSeq && shown.paceZonePending) applyPace(shown, known === undefined ? null : JSON.parse(known));
+      CapCache.reportError(e, true);
       return;
     }
     if (seq !== requestSeq) return;
@@ -886,6 +888,12 @@
   let runSubSelection = null; // Set de 'Route' / 'Trail'
   let bikeSubSelection = null;
 
+  /** Sorties CAP pas encore lues tour par tour (le serveur en lit un nombre limité par ouverture). */
+  function pendingRunsText(n) {
+    if (!(n > 0)) return '';
+    return n === 1 ? '1 sortie CAP encore estimée, calculée à la prochaine ouverture.' : `${n} sorties CAP encore estimées, calculées aux prochaines ouvertures.`;
+  }
+
   function renderCombinedZoneChart(data) {
     const pace = data.paceZoneChart;
     const bike = data.powerZoneChart && data.powerZoneChart.bike;
@@ -990,7 +998,7 @@
         drawStackedZoneChart('combinedZone', 'chart-combined', weeks, COMBINED_ZONE_IDS, COMBINED_ZONE_IDS, PACE_ZONE_COLORS,
           rows, new Set(['CAP', 'Vélo']), null, null, { rows: plannedRows }, { afterLabel, compact: true, xRange: xLimits(data, true) });
     }
-    caption.textContent = data.meta.pastEnd ? '' : 'Barres claires : séances planifiées.';
+    caption.textContent = [data.meta.pastEnd ? '' : 'Barres claires : séances planifiées.', withRun && pace ? pendingRunsText(pace.pendingCount) : ''].filter(Boolean).join(' ');
     draw();
   }
 
@@ -1354,8 +1362,10 @@
     }
 
     const periods = cmpData.periods;
+    const pendingRuns = pendingRunsText(periods.reduce((t, p) => t + (p.pendingCount || 0), 0));
+    const pendingNote = pendingRuns ? `<p class="caption">${pendingRuns}</p>` : '';
     if (cmpState.mode === 'bars') {
-      out.innerHTML = compareBars(metrics, periods, sports, colors);
+      out.innerHTML = pendingNote + compareBars(metrics, periods, sports, colors);
       return;
     }
     const isLine = cmpState.mode === 'line';
@@ -1408,7 +1418,7 @@
     });
 
     const legend = periods.map((p, k) => `<span class="cmp-legend-item">${periodTag(k)} ${periodTitle(p)}</span>`).join('');
-    out.innerHTML = `
+    out.innerHTML = `${pendingNote}
       ${isLine ? `<div class="cmp-legend">${legend}</div>` : ''}
       <div class="cmp-grid ${!isLine && periods.length > 2 ? 'cmp-grid-wide' : ''}">${blocks.map((b) => b.html).join('')}</div>
       <p class="caption chart-note">Évolution : par rapport à la période précédente · % : part de la période.</p>`;

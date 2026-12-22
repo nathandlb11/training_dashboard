@@ -9,7 +9,7 @@ const crypto = require('crypto');
 const { buildDashboardData, classifyPlannedSessions } = require('./dashboardData');
 const { getPlannedCalendar, getWorkoutLibrary, getActivityIntervals, getActivityNotes } = require('./planningData');
 const { getAthleteSettings, getFieldData, PERIODS } = require('./athleteData');
-const { fetchCalendarEvents, fetchWellness, fetchAthleteProfile, createOrUpdateCalendarEvents, updateCalendarEvent, deleteCalendarEvent } = require('./intervalsApi');
+const { orElse, fetchCalendarEvents, fetchWellness, fetchAthleteProfile, createOrUpdateCalendarEvents, updateCalendarEvent, deleteCalendarEvent } = require('./intervalsApi');
 const { parseDescriptionDurationMinutes } = require('./format');
 const { addDaysIso, compareIso, dateOnly, todayIso, weekStartMonday } = require('./dateUtils');
 
@@ -205,8 +205,8 @@ async function buildSnapshot(apiKey, athleteId) {
   const today = todayIso();
   const [data, settings, markers] = await Promise.all([
     buildDashboardData({ apiKey, athleteId, historyStart: addDaysIso(today, -SNAPSHOT_HISTORY_DAYS), historyEnd: today }),
-    getAthleteSettings(apiKey, athleteId).then(settingsSummary).catch(() => null),
-    calendarMarkers(apiKey, athleteId, addDaysIso(today, -30), addDaysIso(today, 365)).catch(() => null),
+    getAthleteSettings(apiKey, athleteId).then(settingsSummary).catch(orElse(null)),
+    calendarMarkers(apiKey, athleteId, addDaysIso(today, -30), addDaysIso(today, 365)).catch(orElse(null)),
   ]);
   // Courses sur un an, mais seulement les cycles des prochains mois.
   if (markers) markers.cycles_et_notes = markers.cycles_et_notes.filter((c) => compareIso(c.debut, addDaysIso(today, 90)) <= 0);
@@ -305,7 +305,7 @@ async function proposeSessions(apiKey, athleteId, { seances }) {
   const [calendar, markers, profile] = await Promise.all([
     getPlannedCalendar(apiKey, athleteId, addDaysIso(firstWeek, -28), addDaysIso(lastDay, 90)),
     calendarMarkers(apiKey, athleteId, firstWeek, lastDay),
-    fetchAthleteProfile(apiKey, athleteId).catch(() => null),
+    fetchAthleteProfile(apiKey, athleteId).catch(orElse(null)),
   ]);
   const replaceable = new Map(calendar.filter((e) => ['today', 'upcoming'].includes(e.status)).map((e) => [String(e.id), e]));
   if (seances.filter((s) => s.remplace_id != null).length > replacedIds.size) throw new Error('Une même séance ne peut être remplacée qu’une fois.');

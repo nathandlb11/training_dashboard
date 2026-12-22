@@ -1,6 +1,6 @@
 'use strict';
 
-const { fetchAthleteProfile, fetchAthleteCurve, updateSportSettings } = require('./intervalsApi');
+const { orElse, fetchAthleteProfile, fetchAthleteCurve, updateSportSettings } = require('./intervalsApi');
 const Calc = require('./athleteCalc');
 
 // Champs des réglages de sport Intervals.icu exposés (lecture) et modifiables (écriture) par l'onglet Athlète.
@@ -147,7 +147,7 @@ function median(values) {
 const flag = (item, reason) => Object.assign(item, { outlier: true, reason });
 
 async function hrFieldData(apiKey, athleteId, type, curves) {
-  const resp = await fetchAthleteCurve(apiKey, athleteId, 'hr', { type, curves }).catch(() => null);
+  const resp = await fetchAthleteCurve(apiKey, athleteId, 'hr', { type, curves }).catch(orElse(null));
   const points = HR_DURATIONS.map((d) => ({ ...d, ...(curvePoint(resp, 'secs', d.s) || {}) })).filter((p) => p.value > 0);
   for (const p of points) {
     if (p.value < HR_MIN || p.value > HR_MAX) flag(p, `Hors plage physiologique (${HR_MIN}–${HR_MAX} bpm)`);
@@ -226,7 +226,7 @@ async function rideFieldData(apiKey, athleteId, curves) {
   const [resp, hr, profile] = await Promise.all([
     fetchAthleteCurve(apiKey, athleteId, 'power', { type: 'Ride', curves }),
     hrFieldData(apiKey, athleteId, 'Ride', curves),
-    fetchAthleteProfile(apiKey, athleteId).catch(() => null),
+    fetchAthleteProfile(apiKey, athleteId).catch(orElse(null)),
   ]);
   const weight = profile && profile.icu_weight > 0 ? profile.icu_weight : null;
   const records = POWER_DURATIONS.map((d) => {

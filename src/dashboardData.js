@@ -1,6 +1,6 @@
 'use strict';
 
-const { fetchIntervalsEvents, fetchCalendarEvents, fetchWellness, fetchAthleteProfile, fetchActivityStreams, fetchActivityIntervals } = require('./intervalsApi');
+const { orElse, fetchIntervalsEvents, fetchCalendarEvents, fetchWellness, fetchAthleteProfile, fetchActivityStreams, fetchActivityIntervals } = require('./intervalsApi');
 const lapDetection = require('./lapDetection');
 const {
   prepareActivities,
@@ -796,6 +796,13 @@ const DEFAULT_PACE_ZONES = [77.5, 87.7, 94.3, 100, 103.4, 111.5, 999]; // défau
 // réglage), la PLUS ANCIENNE allure seuil connue (pas l'actuelle) : une progression ultérieure ne doit
 // pas réécrire le passé.
 const STREAM_FETCH_CONCURRENCY = 2; // l'API Intervals.icu limite le débit (HTTP 429)
+// Sorties lues au plus par demande (2 appels chacune), les plus récentes d'abord. Les autres gardent
+// les zones approchées d'Intervals.icu et sont calculées aux ouvertures suivantes : une page ne peut
+// pas vider le quota journalier, même avec un cache vide.
+const MAX_RUNS_PER_LOAD = 40;
+const FLUSH_EVERY = 10; // sorties calculées entre deux écritures dans le cache partagé
+const FAILURE_RETRY_MS = 60 * 60 * 1000;
+const recentFailures = new Map(); // clé -> date : sortie illisible, pas redemandée avant une heure
 // Sortie dont le D+ total reste sous ce seuil (m par km) : aucun intervalle ne peut y être vallonné
 // au sens de isHillyInterval, on se passe donc de ses intervalles et de son flux de VAP.
 const FLAT_ACTIVITY_GAIN_M_PER_KM = 5;
@@ -986,7 +993,7 @@ async function streamRunBuckets(apiKey, activity, threshold, opts = {}) {
     // Intervalles toujours lus : ils disent si c'est une séance d'intervalles (tours = intervalles).
     const [st, iv] = await Promise.all([
       fetchActivityStreams(apiKey, activity.id, [...new Set(types)]),
-      fetchActivityIntervals(apiKey, activity.id).catch(() => null),
+      fetchActivityIntervals(apiKey, activity.id).catch(orElse(null)),
     ]);
     let intervals = (iv && iv.icu_intervals) || [];
     // Séance planifiée avec tours auto de la montre, ou tours sans rapport avec les étapes prévues :
@@ -1006,7 +1013,9 @@ async function streamRunBuckets(apiKey, activity, threshold, opts = {}) {
     // l'analyse de séance, quels que soient les tours de la montre.
     value = runSecsByZone(st, threshold, { hillBasis, ftp, ranges: flat && !laps ? [] : hillyRanges(intervals), intervals: laps ? intervals : [], laps, paceBounds, powerBounds });
   } catch (e) {
-    return null; // échec ponctuel : ne pas mettre en cache, on réessaiera au prochain chargement
+    if (e.quota) throw e;
+    recentFailures.set(key, Date.now());
+    return null; // échec ponctuel : ne pas mettre en cache, on réessaiera plus tard
   }
   zoneCache.set(apiKey, key, value);
   return value;
@@ -1077,7 +1086,7 @@ function workTargetsByActivity(events, profile) {
   return out;
 }
 
-async function buildPaceZoneChart(f, canonicalWeeks, profile, apiKey, plannedCtx, pairedEvents = null) {
+async function buildPaceZoneChart(f, canonicalWeeks, profile, apiKey, plannedCtx, pairedEvents = null, budget = { runs: MAX_RUNS_PER_LOAD }) {
   const targetsFor = workTargetsByActivity(pairedEvents || (plannedCtx && plannedCtx.pairedEvents), profile);
   const runRows = f.filter((a) => a.date && RUN_TRAIL.has(normalizeSportKey(a.type)) && !a.ignore_pace);
   const refSettings = sportSettingsFor(profile, 'Run');
@@ -1091,6 +1100,7 @@ async function buildPaceZoneChart(f, canonicalWeeks, profile, apiKey, plannedCtx
 
   // Toutes les sorties avec un flux de vitesse : classement par tour (km ou intervalles) depuis les flux.
   const fromStreams = new Map(); // activity.id -> secs[4]
+  let pendingCount = 0; // sorties laissées pour une prochaine ouverture
   if (apiKey && fallbackThreshold) {
     const withStream = runRows.filter(
       (a) => a.id != null && thresholdFor(a) > 0 && (!Array.isArray(a.stream_types) || a.stream_types.includes('velocity_smooth'))
@@ -1107,12 +1117,30 @@ async function buildPaceZoneChart(f, canonicalWeeks, profile, apiKey, plannedCtx
     };
     // Tout le lot en une lecture du cache partagé ; seules les sorties jamais calculées coûtent des
     // appels Intervals.icu, et leurs résultats repartent en une écriture.
-    await zoneCache.prefetch(apiKey, withStream.map((a) => runBucketsKey(apiKey, a, thresholdFor(a), optsFor(a))));
-    const computed = await mapWithConcurrency(withStream, STREAM_FETCH_CONCURRENCY, (a) =>
-      streamRunBuckets(apiKey, a, thresholdFor(a), { ...optsFor(a), prefetched: true })
-    );
-    await zoneCache.flush(apiKey);
-    withStream.forEach((a, i) => computed[i] && fromStreams.set(a.id, computed[i].secs));
+    const keyFor = (a) => runBucketsKey(apiKey, a, thresholdFor(a), optsFor(a));
+    await zoneCache.prefetch(apiKey, withStream.map(keyFor));
+    const missing = [];
+    for (const a of withStream) {
+      const hit = zoneCache.get(keyFor(a));
+      if (hit) fromStreams.set(a.id, hit.secs);
+      else if (hit === undefined && !(Date.now() - recentFailures.get(keyFor(a)) < FAILURE_RETRY_MS)) missing.push(a);
+    }
+    missing.sort((x, y) => compareIso(y.date, x.date));
+    const todo = missing.slice(0, budget.runs);
+    budget.runs -= todo.length;
+    pendingCount = missing.length - todo.length;
+    // Écrits au fur et à mesure : un calcul interrompu ne repart pas de zéro.
+    for (let i = 0; i < todo.length; i += FLUSH_EVERY) {
+      const batch = todo.slice(i, i + FLUSH_EVERY);
+      try {
+        const computed = await mapWithConcurrency(batch, STREAM_FETCH_CONCURRENCY, (a) =>
+          streamRunBuckets(apiKey, a, thresholdFor(a), { ...optsFor(a), prefetched: true })
+        );
+        batch.forEach((a, k) => computed[k] && fromStreams.set(a.id, computed[k].secs));
+      } finally {
+        await zoneCache.flush(apiKey);
+      }
+    }
   }
 
   function bucketsFor(field) {
@@ -1145,6 +1173,8 @@ async function buildPaceZoneChart(f, canonicalWeeks, profile, apiKey, plannedCtx
     recomputedCount: runRows.filter((a) => !(a.threshold_pace > 0) && fromStreams.has(a.id)).length,
     // Sorties sans flux exploitable : zones Intervals.icu redistribuées au prorata (approximation).
     approxCount: runRows.filter((a) => !fromStreams.has(a.id) && normalizeZoneTimes(a.pace_zone_times).length).length,
+    // Sorties encore approchées, à calculer aux prochaines ouvertures (voir MAX_RUNS_PER_LOAD).
+    pendingCount,
     // Projection sur les séances planifiées, d'après les cibles d'allure des séances.
     planned: plannedCtx ? buildPlannedPaceRows(plannedCtx.futureRaw, profile, plannedCtx.today, plannedCtx.realActivityDates) : null,
   };
@@ -1694,11 +1724,11 @@ async function realizedActivityZones(apiKey, activity, profile, intervals = [], 
 async function buildRealizedZoneHistory(apiKey, athleteId, startIso, endIso) {
   const [rawEvents, profile, calendar] = await Promise.all([
     fetchIntervalsEvents(apiKey, startIso, endIso, athleteId),
-    fetchAthleteProfile(apiKey, athleteId).catch(() => null),
-    fetchCalendarEvents(apiKey, startIso, endIso, athleteId).catch(() => []),
+    fetchAthleteProfile(apiKey, athleteId).catch(orElse(null)),
+    fetchCalendarEvents(apiKey, startIso, endIso, athleteId).catch(orElse([])),
   ]);
   const f = prepareActivities(rawEvents);
-  const pace = await buildPaceZoneChart(f, [], profile, apiKey, null, linkSameDay(calendar, f)).catch(() => null);
+  const pace = await buildPaceZoneChart(f, [], profile, apiKey, null, linkSameDay(calendar, f)).catch(orElse(null));
   const bike = buildPowerZoneChartFor(f, [], profile, BIKE_TYPES, 'Ride', sportLabelFor);
   const byWeek = {};
   const byWeekSport = {}; // { semaine: { Run: [4], Ride: [4] } }
@@ -1973,6 +2003,7 @@ async function buildDashboardData({
     futureRaw = linkSameDay(await fetchCalendarEvents(apiKey, historyStart, forecastEnd, athleteId), df);
     forecast = buildForecast(futureRaw);
   } catch (e) {
+    if (e.quota) throw e;
     forecastError = e.message;
   }
 
@@ -2146,10 +2177,11 @@ async function buildDashboardData({
   let wellnessChart = { dates: [], hrv: [], hrvRoll7: [], rhr: [], rhrRoll7: [], trend: null };
   try {
     [athleteProfile, wellnessChart] = await Promise.all([
-      fetchAthleteProfile(apiKey, athleteId).catch(() => null),
+      fetchAthleteProfile(apiKey, athleteId).catch(orElse(null)),
       buildWellnessChart(apiKey, athleteId, historyStart, historyEnd, pStart, pEnd),
     ]);
   } catch (e) {
+    if (e.quota) throw e;
     // Défensif : ces métriques ne doivent jamais faire échouer tout le dashboard (ex: compte sans
     // accès au profil / au bien-être, ou API momentanément indisponible).
   }
@@ -2162,6 +2194,7 @@ async function buildDashboardData({
     try {
       paceZoneChart = await buildPaceZoneChart(f, canonicalWeeks, athleteProfile, apiKey, plannedCtx);
     } catch (e) {
+      if (e.quota) throw e;
       paceZoneChart = null; // défensif : ne doit jamais faire échouer tout le dashboard
     }
   }
@@ -2215,7 +2248,7 @@ function sumZoneRowsBySport(rows, labelFn = (s) => s, out = {}) {
   return out;
 }
 
-async function buildComparePeriod(apiKey, athleteId, profile, start, end) {
+async function buildComparePeriod(apiKey, athleteId, profile, start, end, budget) {
   const f = prepareActivities(await fetchIntervalsEvents(apiKey, start, end, athleteId)).filter(
     (a) => a.date && compareIso(a.date, start) >= 0 && compareIso(a.date, end) <= 0
   );
@@ -2234,12 +2267,15 @@ async function buildComparePeriod(apiKey, athleteId, profile, start, end) {
 
   // Zones de travail : puissance pour le vélo, allure (flux de vitesse) pour la CAP — mêmes paliers
   // EF / zone grise / sub-seuil / VO2 que le graphique "Travail par zone".
+  let pendingCount = 0;
   const workZones = sumZoneRowsBySport(buildPowerZoneChart(f, [], profile, null).bike.rows);
   try {
-    const calendar = await fetchCalendarEvents(apiKey, start, end, athleteId).catch(() => []);
-    const pace = await buildPaceZoneChart(f, [], profile, apiKey, null, linkSameDay(calendar, f));
+    const calendar = await fetchCalendarEvents(apiKey, start, end, athleteId).catch(orElse([]));
+    const pace = await buildPaceZoneChart(f, [], profile, apiKey, null, linkSameDay(calendar, f), budget);
+    pendingCount = pace.pendingCount;
     sumZoneRowsBySport(pace.pace.rows, () => 'Run / Trail', workZones);
   } catch (e) {
+    if (e.quota) throw e;
     // défensif : les zones d'allure ne doivent pas faire échouer la comparaison
   }
 
@@ -2255,16 +2291,17 @@ async function buildComparePeriod(apiKey, athleteId, profile, start, end) {
     }
   }
 
-  return { start, end, sessions: f.length, bySport, hrZones, workZones };
+  return { start, end, sessions: f.length, bySport, hrZones, workZones, pendingCount };
 }
 
 const COMPARE_NO_ZONE_ID = 'Autre (sans zone)';
 
 async function buildCompareData({ apiKey, athleteId = '0', periods }) {
-  const profile = await fetchAthleteProfile(apiKey, athleteId).catch(() => null);
+  const profile = await fetchAthleteProfile(apiKey, athleteId).catch(orElse(null));
   const out = [];
+  const budget = { runs: MAX_RUNS_PER_LOAD }; // commun aux périodes
   // Séquentiel : le calcul des zones d'allure lit des flux Intervals.icu (débit limité).
-  for (const p of periods) out.push(await buildComparePeriod(apiKey, athleteId, profile, p.start, p.end));
+  for (const p of periods) out.push(await buildComparePeriod(apiKey, athleteId, profile, p.start, p.end, budget));
   return { periods: out, hrZoneIds: [...HR_ZONE_GROUP_IDS, COMPARE_NO_ZONE_ID], workZoneIds: [...POWER_ZONE_GROUP_IDS, COMPARE_NO_ZONE_ID] };
 }
 
@@ -2277,7 +2314,7 @@ async function buildWeekWidgetData({ apiKey, athleteId = '0' }) {
   const [events, activities, profile] = await Promise.all([
     fetchCalendarEvents(apiKey, weekStart, weekEnd, athleteId),
     fetchIntervalsEvents(apiKey, weekStart, weekEnd, athleteId),
-    fetchAthleteProfile(apiKey, athleteId).catch(() => null),
+    fetchAthleteProfile(apiKey, athleteId).catch(orElse(null)),
   ]);
   const planned = (events || []).filter((e) => e.id != null && ['WORKOUT', 'PLAN'].includes(String(e.category || '').toUpperCase()));
   const zonesById = classifyPlannedSessions(
