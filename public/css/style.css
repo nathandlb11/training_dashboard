@@ -1967,3 +1967,9 @@ body { font-size: 15.5px; letter-spacing: 0.005em; }
 .work-only-toggle input { margin: 0; accent-color: var(--accent, #19b3ff); }
 .recap-section.only-work tr.lap-rest { display: none; }
 .hr-row .zone-stack-total { font-size: 0.68rem; white-space: nowrap; }
+
+/* iPhone : graphiques sur toute la largeur de la carte (moins de marge perdue autour du tracé) */
+@media (max-width: 600px) {
+  .card { padding: 14px 12px; }
+  .card .chart-wrap { margin-left: -4px; margin-right: -4px; }
+}

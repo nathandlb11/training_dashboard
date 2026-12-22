@@ -100,14 +100,32 @@
       legend.labels.boxHeight = Math.min(legend.labels.boxHeight ?? 6, 6);
       legend.labels.font = Object.assign({}, legend.labels.font, { size: 10 });
     }
-    Object.values(options.scales || {}).forEach((sc) => {
+    Object.entries(options.scales || {}).forEach(([key, sc]) => {
       if (!sc || typeof sc !== 'object') return;
       if (sc.title) sc.title.display = false;
       sc.ticks = sc.ticks || {};
       sc.ticks.font = Object.assign({}, sc.ticks.font, { size: 10 });
       if (sc.ticks.maxTicksLimit == null) sc.ticks.maxTicksLimit = 6;
       sc.ticks.maxRotation = 0;
+      // Axes verticaux : la largeur fixe de 70 px (alignement des graphiques sur ordinateur) écrasait la
+      // zone de tracé sur iPhone. Largeur compacte : celle des graduations, entre 28 et 40 px.
+      if (typeof sc.afterFit === 'function' && sc.axis !== 'x' && !/^x/.test(key)) {
+        sc.afterFit = (scale) => { scale.width = Math.min(Math.max(scale.width, 28), 40); };
+      }
+      sc.ticks.padding = Math.min(sc.ticks.padding ?? 4, 4);
+      // Graduations verticales compactes : 17 820 -> 17,8k, pour tenir dans l'axe étroit.
+      if (!/^x/.test(key) && sc.type !== 'time' && sc.type !== 'category') {
+        const orig = sc.ticks.callback;
+        sc.ticks.callback = function (v, i, ticks) {
+          const n = Number(v);
+          if (Number.isFinite(n) && Math.abs(n) >= 1000) return `${Math.round(n / 100) / 10}k`.replace('.', ',');
+          if (orig) return orig.call(this, v, i, ticks);
+          return Number.isFinite(n) ? String(Math.round(n * 100) / 100).replace('.', ',') : v;
+        };
+      }
     });
+    // Marges internes réduites : le graphique occupe toute la largeur de la carte.
+    options.layout = Object.assign({}, options.layout, { padding: 0 });
   }
 
   function applyDefaults(map) {
