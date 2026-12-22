@@ -16,6 +16,7 @@ const { dateOnly, addDaysIso, weekStartMonday, dateRangeIso, todayIso, compareIs
 const { fmtTime, parseDescriptionSteps } = require('./format');
 const sessionLoad = require('./sessionLoad.json');
 const zoneCache = require('./zoneCache');
+const { linkSameDay } = require('./sessionLink');
 const Calc = require('./athleteCalc');
 const { buildFormSummary, pickRaceGoal, distanceFromName } = require('./racePrediction');
 
@@ -323,16 +324,11 @@ function buildDailyAcwr(activities, futureDaily, today, displayStart) {
 const datesWithLoad = (activities) => new Set(activities.filter((a) => a.date && a.foster_load > 0).map((a) => a.date));
 
 /**
- * Charge planifiée restante, à partir d'aujourd'hui.
- * buildForecast n'exclut de forecastDaily que les séances déjà liées via paired_activity_id, mais ce
- * lien Intervals.icu n'est pas toujours fait (délai de sync, sport différent du prévu, séance
- * avancée/reculée...). Sans ça, une séance réellement faite un jour >= aujourd'hui reste comptée
- * en "restant" EN PLUS de sa charge réelle déjà comptabilisée -> restante/projetée surestimées.
- * Donc on exclut aussi toute date qui a déjà une activité réelle enregistrée, peu importe le lien.
+ * Charge planifiée restante, à partir d'aujourd'hui. buildForecast a déjà écarté les séances réalisées,
+ * liées par Intervals.icu ou par linkSameDay ; une deuxième séance prévue aujourd'hui compte donc bien.
  */
-function remainingPlanDaily(forecast, activities, today) {
-  const done = datesWithLoad(activities);
-  return forecast.forecastDaily.filter((d) => compareIso(d.date, today) >= 0 && !done.has(d.date));
+function remainingPlanDaily(forecast, today) {
+  return forecast.forecastDaily.filter((d) => compareIso(d.date, today) >= 0);
 }
 
 /** ACWR le matin de la course : charge réalisée puis planifiée jusqu'à la veille. */
@@ -359,7 +355,7 @@ async function buildRaceAcwr(apiKey, athleteId, today, raceDate) {
     fetchIntervalsEvents(apiKey, addDaysIso(today, -180), today, athleteId),
   ]);
   const df = prepareActivities(acts);
-  const futureDaily = remainingPlanDaily(buildForecast(events), df, today);
+  const futureDaily = remainingPlanDaily(buildForecast(linkSameDay(events, df)), today);
   const daily = buildDailyAcwr(df, futureDaily, today, today).today;
   const sessions = (events || [])
     .filter((e) => ['WORKOUT', 'PLAN'].includes(String(e.category || '').toUpperCase()) && NUM(e.moving_time, 0) > 0)
@@ -1702,7 +1698,7 @@ async function buildRealizedZoneHistory(apiKey, athleteId, startIso, endIso) {
     fetchCalendarEvents(apiKey, startIso, endIso, athleteId).catch(() => []),
   ]);
   const f = prepareActivities(rawEvents);
-  const pace = await buildPaceZoneChart(f, [], profile, apiKey, null, calendar).catch(() => null);
+  const pace = await buildPaceZoneChart(f, [], profile, apiKey, null, linkSameDay(calendar, f)).catch(() => null);
   const bike = buildPowerZoneChartFor(f, [], profile, BIKE_TYPES, 'Ride', sportLabelFor);
   const byWeek = {};
   const byWeekSport = {}; // { semaine: { Run: [4], Ride: [4] } }
@@ -1974,7 +1970,7 @@ async function buildDashboardData({
     // Aligné sur le lundi de la semaine en cours : sinon, quand "aujourd'hui" n'est pas un lundi,
     // la dernière semaine de projection est coupée en milieu de semaine et les séances planifiées
     // en fin de semaine (jeudi-dimanche) sont exclues du fetch -> semaine sous-estimée (km/D+/heures/ACWR).
-    futureRaw = await fetchCalendarEvents(apiKey, historyStart, forecastEnd, athleteId);
+    futureRaw = linkSameDay(await fetchCalendarEvents(apiKey, historyStart, forecastEnd, athleteId), df);
     forecast = buildForecast(futureRaw);
   } catch (e) {
     forecastError = e.message;
@@ -1987,9 +1983,8 @@ async function buildDashboardData({
   // activités invisibles dans le reste du dashboard.
   const dfUntilPeriodEnd = df.filter((a) => a.date && compareIso(a.date, pEnd) <= 0);
 
-  // Charge totale planifiée (pas seulement le "reste à faire") : la semaine en cours doit refléter
-  // le plan complet dans l'ACWR prévisionnel, y compris les séances planifiées déjà réalisées.
-  const forecastWeekly = pastEnd ? [] : calculateForecastAcwr(dfUntilPeriodEnd, forecast.totalPlannedDaily);
+  // Semaine en cours : réalisé + reste à faire, comme l'ACWR du jour et le calendrier.
+  const forecastWeekly = pastEnd ? [] : calculateForecastAcwr(df, remainingPlanDaily(forecast, todayIso()));
 
   // ------------------------------------------------------------
   // CAP — km / D+ / heures hebdomadaires
@@ -2078,7 +2073,7 @@ async function buildDashboardData({
     currentChronicLoad = validChronicToToday.length ? validChronicToToday.at(-1).chronic_load_4w : null;
   }
   const realActivityDates = datesWithLoad(df);
-  const futureDaily = pastEnd ? [] : remainingPlanDaily(forecast, df, today);
+  const futureDaily = pastEnd ? [] : remainingPlanDaily(forecast, today);
   const plannedWeeklyMap = groupSum(futureDaily, (d) => weekStartMonday(d.date), (d) => d.foster_load);
   // Charge planifiée totale de la semaine (réalisée ou non), pour comparer en direct le
   // "reste à faire" à ce qui était prévu au départ.
@@ -2242,7 +2237,7 @@ async function buildComparePeriod(apiKey, athleteId, profile, start, end) {
   const workZones = sumZoneRowsBySport(buildPowerZoneChart(f, [], profile, null).bike.rows);
   try {
     const calendar = await fetchCalendarEvents(apiKey, start, end, athleteId).catch(() => []);
-    const pace = await buildPaceZoneChart(f, [], profile, apiKey, null, calendar);
+    const pace = await buildPaceZoneChart(f, [], profile, apiKey, null, linkSameDay(calendar, f));
     sumZoneRowsBySport(pace.pace.rows, () => 'Run / Trail', workZones);
   } catch (e) {
     // défensif : les zones d'allure ne doivent pas faire échouer la comparaison
@@ -2289,11 +2284,13 @@ async function buildWeekWidgetData({ apiKey, athleteId = '0' }) {
     profile,
     planned.map((e) => ({ key: String(e.id), type: e.type, description: e.description, workoutDoc: e.workout_doc }))
   );
-  return { currentWeekSessions: buildCurrentWeekSessions(events, prepareActivities(activities), zonesById) };
+  const df = prepareActivities(activities);
+  return { currentWeekSessions: buildCurrentWeekSessions(linkSameDay(events, df), df, zonesById) };
 }
 
 module.exports = {
   buildDashboardData,
+  buildDailyAcwr,
   buildRaceAcwr,
   buildCompareData,
   buildWeekWidgetData,

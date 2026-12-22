@@ -5,6 +5,9 @@ const { getAthleteOptions } = require('../src/athletes');
 const { resolveAthleteId } = require('../src/athleteSelection');
 const { getAthleteSettings, saveSportSettings, getFieldData } = require('../src/athleteData');
 
+const { roadPredictions } = require('../src/racePrediction');
+const { todayIso } = require('../src/dateUtils');
+
 const router = express.Router();
 
 const getApiKey = () => process.env.INTERVALS_API_KEY || '';
@@ -54,6 +57,17 @@ router.get('/api/athlete/field-data', async (req, res) => {
   try {
     const { athleteId = '0', sport = 'Run', period = '90d', gap } = req.query;
     res.json(await getFieldData(apiKey, athleteId, { sport, period, gap: gap === '1' || gap === 'true' }));
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+// Chronos prédits sur route (5 km à marathon), même calcul que l'onglet Compétition.
+router.get('/api/athlete/predictions', async (req, res) => {
+  const apiKey = getApiKey();
+  if (!apiKey) return res.status(400).json({ error: 'Clé API Intervals.icu manquante.' });
+  try {
+    res.json(await roadPredictions(apiKey, String(req.query.athleteId || '0'), todayIso()));
   } catch (e) {
     res.status(500).json({ error: e.message });
   }

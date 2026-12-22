@@ -100,6 +100,13 @@
   let editingRealId = null;
   let pendingEdits = {}; // eventId (string) -> { date, name, type, description, moving_time, rpe, qualityKind, qualityParams }
   let pendingDeletes = new Set(); // Set<eventId (string)>
+  // Chaque changement part tout de suite vers Intervals.icu ; les trois variables ci-dessus l'affichent en
+  // attendant la réponse (voir « Envoi automatique »). Clés : `add:<id>` ou `ev:<eventId>`.
+  let sending = new Set(); // envois en cours
+  let failed = new Map(); // clé -> message d'erreur : bandeau « Réessayer »
+  let draftSession = null; // séance libre en cours de saisie, pas encore enregistrée
+  const createdIds = new Map(); // séance ajoutée puis envoyée : id local -> id Intervals.icu (fenêtre ou glisser en cours)
+  const findPending = (id) => (draftSession && draftSession.id === id ? draftSession : pendingSessions.find((s) => s.id === id));
   let editingType = null; // sport de la séance en cours d'édition (zones de la description)
   // Séance copiée (copier / coller dans le calendrier) : { name, type, description, moving_time, rpe }.
   // Reste disponible après un collage pour pouvoir la coller sur plusieurs jours.
@@ -153,6 +160,7 @@
     libraryModal: $('libraryModal'),
     libraryCancel: $('libraryCancel'),
     librarySessionLibre: $('librarySessionLibre'),
+    syncToast: $('syncToast'),
     pendingBanner: $('pendingBanner'),
     pendingCount: $('pendingCount'),
     clearPendingBtn: $('clearPendingBtn'),
@@ -181,10 +189,6 @@
     editComputedInfo: $('editComputedInfo'),
     editSave: $('editSave'),
     editCancel: $('editCancel'),
-    confirmSendModal: $('confirmSendModal'),
-    confirmSendSummary: $('confirmSendSummary'),
-    confirmSendCancel: $('confirmSendCancel'),
-    confirmSendOk: $('confirmSendOk'),
     chartCard: $('chartCard'),
     chartBody: $('chartBody'),
     planModeBtn: $('planModeBtn'),
@@ -334,11 +338,15 @@
   }
 
   // ── Month calendar ────────────────────────────────────────────
+  const monthSeq = {}; // "YYYY-MM" -> numéro de la dernière lecture lancée
+  const nextMonthSeq = (mk) => (monthSeq[mk] = (monthSeq[mk] || 0) + 1);
+
   async function fetchCalendarMonth(year, month) {
     const mk = monthKey(year, month);
     if (calendarCache[mk] !== undefined && mk !== bootSeededMonthKey) return;
     bootSeededMonthKey = null; // ne contourne le dédoublonnage qu'une seule fois (premier fetch réel du mois du boot)
     calendarCache[mk] = null; // loading sentinel
+    const seq = nextMonthSeq(mk);
     const gen = athleteGen;
     const mm = String(month).padStart(2, '0');
     const firstIso = `${year}-${mm}-01`;
@@ -350,14 +358,15 @@
     // Le graphique dépend aussi du cache calendrier (charge déjà planifiée sur les semaines futures) :
     // le rafraîchir ici, pas seulement la grille, sinon il resterait figé sur les données du chargement initial.
     const apply = (body) => {
-      if (gen !== athleteGen) return; // réponse d'un athlète précédent : ne pas polluer le cache
+      // Réponse d'un athlète précédent, ou lue avant un changement envoyé depuis : ignorée.
+      if (gen !== athleteGen || seq !== monthSeq[mk]) return;
       calendarCache[mk] = body.calendar || [];
       refreshAll();
     };
     try {
       await CapCache.swr(`cal:${athleteId}:${mk}`, () => fetchJsonOrThrow(`/api/planning/calendar?athleteId=${encodeURIComponent(athleteId)}&start=${firstIso}&end=${lastIso}`), apply, { useCache });
     } catch (e) {
-      if (gen !== athleteGen || e.shownFromCache) return;
+      if (gen !== athleteGen || seq !== monthSeq[mk] || e.shownFromCache) return;
       calendarCache[mk] = [];
       refreshAll();
     }
@@ -387,15 +396,21 @@
    * en cours et les semaines futures. */
   function weekActionsHtml(week) {
     const metrics = weekMetrics(week);
-    const acwrText = metrics.acwr == null ? 'n/a' : metrics.acwr.toFixed(2);
     const isCurrent = week === currentWeekIso();
+    const today = isCurrent ? acwrToday() : null;
+    const acwrText = `ACWR ${today != null ? `${window.AcwrGauge.fmt(today)} aujourd'hui, ` : ''}${window.AcwrGauge.fmt(metrics.acwr)} dimanche`;
     return `<div class="mcal-week-actions cycle-week-header" data-week="${week}">
       <div>
         <strong>Semaine du ${fmtDateFR(week)}${isCurrent ? ' (en cours)' : ''}</strong>
-        <span class="caption">${Math.round(metrics.weeklyLoad)} Foster · ACWR ${acwrText}${weekSportText(week)}</span>
+        <span class="caption">${Math.round(metrics.weeklyLoad)} Foster · <span title="${ACWR_HINT}">${acwrText}</span>${weekSportText(week)}</span>
       </div>
     </div>`;
   }
+
+  // Une seule définition dans l'appli : 7 derniers jours ÷ moyenne hebdomadaire des 28 jours d'avant.
+  // « dimanche » : en fin de semaine, si les séances qui restent sont faites comme prévu.
+  const ACWR_HINT = "Charge des 7 derniers jours ÷ moyenne hebdomadaire des 28 jours d'avant. Dimanche : si le plan est suivi.";
+  const acwrToday = () => (chronicData && Number.isFinite(chronicData.acwrToday) ? chronicData.acwrToday : null);
 
   /** ACWR réel d'une semaine passée, s'il figure dans l'historique de charge. */
   function pastWeekAcwr(week) {
@@ -422,7 +437,8 @@
     return `<div class="mcal-sum${isCurrent ? ' is-current' : ''}" data-week="${week}">
       <span class="mcal-sum-title">${isCurrent ? 'Cette semaine' : isPast ? 'Réalisé' : 'Prévu'}</span>
       <strong class="mcal-sum-load">${Math.round(metrics.weeklyLoad).toLocaleString('fr-FR')} <small>Foster</small></strong>
-      ${zone ? `<div class="mcal-sum-acwr" title="${zone.label} : ${zone.hint}"><i style="background:${zone.color}"></i>ACWR <b>${window.AcwrGauge.fmt(metrics.acwr)}</b></div>` : ''}
+      ${isCurrent && acwrToday() != null ? `<div class="mcal-sum-acwr" title="${ACWR_HINT}"><i style="background:${window.AcwrGauge.zone(acwrToday()).color}"></i>ACWR auj. <b>${window.AcwrGauge.fmt(acwrToday())}</b></div>` : ''}
+      ${zone ? `<div class="mcal-sum-acwr" title="${zone.label} : ${zone.hint}. ${ACWR_HINT}"><i style="background:${zone.color}"></i>ACWR${isPast ? '' : ' dim.'} <b>${window.AcwrGauge.fmt(metrics.acwr)}</b></div>` : ''}
       ${sports}
     </div>`;
   }
@@ -563,6 +579,7 @@
         ${zoneBar}
       </div>`;
     }
+    if (s.isRace) return raceChipHtml(s, name);
     const load = realSessionLoad(s, durMin);
     const isExtra = s.status === 'extra';
     const isPastRealized = s.status === 'done' || s.status === 'missed';
@@ -583,7 +600,7 @@
     // que l'éditeur (qui n'a de sens que pour une séance à venir/du jour, ou une activité réelle éditable).
     const clickHint = isExtra || isPastRealized || readOnly ? 'cliquer pour voir le détail' : 'cliquer pour modifier';
     const dragHint = draggable ? 'Glisser pour déplacer · ' : '';
-    const removeHint = isExtra || readOnly ? '' : ` · ✕ pour ${s.toDelete ? 'annuler la suppression' : 'supprimer'} (confirmation demandée avant envoi)`;
+    const removeHint = isExtra || readOnly ? '' : ` · ✕ pour ${s.toDelete ? 'annuler la suppression' : 'supprimer'}`;
     const isPlannedAhead = s.status === 'upcoming' || s.status === 'today';
     const zoneBar = isPlannedAhead && !s.toDelete ? chipZoneBarHtml(plannedZonesForReal(s)) : '';
     const removeBtn = isExtra || readOnly ? '' : `<button class="chip-remove" title="${s.toDelete ? 'Annuler la suppression' : 'Supprimer'}">${s.toDelete ? '↺' : '✕'}</button>`;
@@ -595,6 +612,17 @@
       ${isExtra || readOnly ? '' : '<button class="chip-copy" title="Copier (⌘C au survol)">⧉</button>'}
       ${removeBtn}
       ${zoneBar}
+    </div>`;
+  }
+
+  /** Carte d'une course du calendrier : ouvre l'onglet Compétition, ou l'analyse une fois courue. */
+  function raceChipHtml(s, name) {
+    const done = s.status === 'done';
+    const km = (done && s.realDistanceM) || s.distanceM;
+    const info = [`Course ${escHtml(s.priority)}`, km ? `${(Math.round(km / 100) / 10).toLocaleString('fr-FR')} km` : '', s.dplusM && !done ? `${s.dplusM} m D+` : '', done && s.realMovingTime ? fmtTime(s.realMovingTime) : '']
+      .filter(Boolean).join(' · ');
+    return `<div class="session-chip real is-race" draggable="false" data-event-id="${escHtml(s.id)}" data-race="1" data-status="${s.status}" title="${name} · ${info} · cliquer pour ${done ? 'voir le détail' : "ouvrir l'onglet Compétition"}">
+      <span class="chip-icon">🏁</span><span class="chip-name">${name}</span><span class="chip-dur">${info}</span>
     </div>`;
   }
 
@@ -633,12 +661,13 @@
 
   function movePendingSession(id, date) {
     const p = pendingSessions.find((s) => s.id === id);
+    if (!p && createdIds.has(id)) moveRealSession(createdIds.get(id), date);
     if (!p || !date || p.date === date) return;
     p.date = date;
-    refreshAll();
+    sync(`add:${p.id}`);
   }
 
-  /** Déplace une séance déjà envoyée sur Intervals.icu vers une autre date : reste en attente jusqu'à confirmation de l'envoi. */
+  /** Déplace une séance déjà envoyée sur Intervals.icu vers une autre date. */
   function moveRealSession(id, date) {
     const key = String(id);
     if (pendingDeletes.has(key)) return;
@@ -653,12 +682,11 @@
       date: original.date,
     };
     if (current.date === date) return;
-    if (readOnly && date === original.date) delete pendingEdits[key];
-    else pendingEdits[key] = { ...current, date };
-    refreshAll();
+    pendingEdits[key] = { ...current, date };
+    sync(`ev:${key}`);
   }
 
-  /** Câble le glisser-déposer entre jours (séances en attente et séances déjà sur Intervals.icu) vers les cellules de jour d'un conteneur. */
+  /** Câble le glisser-déposer entre jours (séances en cours d'envoi et séances déjà sur Intervals.icu) vers les cellules de jour d'un conteneur. */
   function wireDragAndDrop(container, daySelector) {
     if (!container) return;
     container.addEventListener('dragstart', (e) => {
@@ -855,7 +883,7 @@
       moving_time: session.moving_time || 0,
       rpe: session.rpe || 3,
     });
-    refreshAll();
+    sync(`add:${id}`);
   }
 
   // ── Copier / coller une séance ──
@@ -863,12 +891,12 @@
    * modification en attente appliquée). Les séances réalisées sont copiées telles que prévues. */
   function sessionContentFromChip(chip) {
     if (chip.dataset.pendingId) {
-      const p = pendingSessions.find((x) => x.id === chip.dataset.pendingId);
+      const p = findPending(chip.dataset.pendingId);
       return p ? { name: p.name, type: p.type, description: p.description, moving_time: p.moving_time, rpe: p.rpe } : null;
     }
     if (!chip.dataset.eventId) return null;
     const original = findRealSessionById(chip.dataset.eventId);
-    if (!original || original.status === 'extra') return null;
+    if (!original || original.status === 'extra' || original.isRace) return null;
     const s = { ...original, ...(pendingEdits[String(original.id)] || {}) };
     return {
       name: s.name || 'Séance',
@@ -908,8 +936,8 @@
 
   function addManualPlanSession(date) {
     const id = `pending-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-    pendingSessions.push({ id, date, name: 'Séance libre', type: 'Run', description: '- Séance libre 45m', moving_time: 45 * 60, rpe: 3 });
-    refreshAll();
+    // Ajoutée au calendrier seulement à l'enregistrement : « Annuler » ne laisse rien.
+    draftSession = { id, date, name: 'Séance libre', type: 'Run', description: '- Séance libre 45m', moving_time: 45 * 60, rpe: 3 };
     openEditModal(id);
   }
 
@@ -1085,7 +1113,7 @@
   }
 
   function openEditModal(pendingId) {
-    const p = pendingSessions.find((s) => s.id === pendingId);
+    const p = findPending(pendingId);
     if (!p) return;
     editingPendingId = pendingId;
     editingRealId = null;
@@ -1098,7 +1126,7 @@
     el.editModal.style.display = 'flex';
   }
 
-  /** Ouvre l'éditeur pour une séance déjà présente sur Intervals.icu : la modification reste en attente jusqu'à confirmation de l'envoi. */
+  /** Ouvre l'éditeur pour une séance déjà présente sur Intervals.icu. */
   function openEditModalForReal(id) {
     const original = findRealSessionById(id);
     if (!original) return;
@@ -1123,9 +1151,17 @@
   }
 
   function closeEditModal() {
+    draftSession = null;
     editingPendingId = null;
     editingRealId = null;
     el.editModal.style.display = 'none';
+  }
+
+  /** L'ajout a pu aboutir pendant que sa fenêtre était ouverte : on modifie alors la séance créée. */
+  function followCreated() {
+    if (!editingPendingId || findPending(editingPendingId) || !createdIds.has(editingPendingId)) return;
+    editingRealId = createdIds.get(editingPendingId);
+    editingPendingId = null;
   }
 
   function saveEditModal() {
@@ -1140,10 +1176,14 @@
     const parsedMin = parseDescriptionDurationMinutes(description);
     const name = el.editName.value.trim() || 'Séance';
     const rpe = Math.min(10, Math.max(1, parseInt(el.editRpe.value) || 3));
+    let key = null;
 
+    followCreated();
     if (editingPendingId) {
-      const p = pendingSessions.find((s) => s.id === editingPendingId);
+      const p = findPending(editingPendingId);
       if (!p) return closeEditModal();
+      if (p === draftSession) pendingSessions.push(p);
+      key = `add:${p.id}`;
       const fallbackMin = Math.round((p.moving_time || 0) / 60) || 45;
       Object.assign(p, {
         date: el.editMoveDate.value || p.date,
@@ -1158,7 +1198,7 @@
       const previous = pendingEdits[editingRealId] || findRealSessionById(editingRealId);
       if (!previous) return closeEditModal();
       const fallbackMin = Math.round((previous.moving_time || previous.movingTime || 0) / 60) || 45;
-      pendingEdits[editingRealId] = {
+      const next = {
         name,
         rpe,
         description,
@@ -1166,9 +1206,16 @@
         date: el.editMoveDate.value || previous.date,
         type: previous.type,
       };
+      // Rien de changé : rien à envoyer.
+      const same = next.name === (previous.name || 'Séance') && next.rpe === Math.round(previous.rpe || 3)
+        && next.description === (previous.description || '') && next.date === previous.date;
+      if (!same) {
+        pendingEdits[editingRealId] = next;
+        key = `ev:${editingRealId}`;
+      }
     }
     closeEditModal();
-    refreshAll();
+    if (key) sync(key);
   }
 
   /** Toutes les séances réelles (Intervals.icu) actuellement en cache, tous mois confondus. */
@@ -1246,7 +1293,9 @@
     recapId = String(s.id);
     if (el.recapActions) {
       const edit = pendingEdits[recapId];
-      el.recapActions.style.display = isExtra ? 'none' : '';
+      el.recapActions.style.display = isExtra || s.isRace ? 'none' : '';
+      document.querySelectorAll('#recapModal .recap-edit').forEach((n) => { n.style.display = isExtra || s.isRace ? 'none' : ''; });
+      if (el.recapClose) el.recapClose.textContent = 'Fermer';
       el.recapMoveDate.value = edit ? edit.date : s.date;
       el.recapMoveDate.disabled = pendingDeletes.has(recapId);
       if (el.recapDelete) el.recapDelete.textContent = pendingDeletes.has(recapId) ? 'Annuler la suppression' : 'Supprimer';
@@ -1572,15 +1621,30 @@
     return zoneBlockHtml({ planned, realized: zones.minutes, steps: plannedSteps, realizedSteps, bounds: zones.bounds, targetBounds: plannedZones && plannedZones.targetBounds, hrSlot: true });
   }
 
-  /** Marque/démarque une séance réelle pour suppression (en attente de confirmation) ; annule toute modification en attente sur cette séance. */
+  /** Supprime une séance du calendrier Intervals.icu (ou annule une suppression qui n'a pas pu partir). */
   function toggleRealDelete(id) {
     const key = String(id);
     if (pendingDeletes.has(key)) {
+      if (sending.has(`ev:${key}`)) return;
       pendingDeletes.delete(key);
-    } else {
-      delete pendingEdits[key];
-      pendingDeletes.add(key);
+      failed.delete(`ev:${key}`);
+      refreshAll();
+      return;
     }
+    const s = findRealSessionById(key);
+    // Une séance passée ne peut pas être remise par « Annuler » : Intervals.icu refuse une date passée.
+    if (s && s.date < todayIso() && !window.confirm(`Supprimer « ${s.name || 'cette séance'} » du calendrier ? Cette suppression est définitive.`)) return;
+    delete pendingEdits[key];
+    pendingDeletes.add(key);
+    sync(`ev:${key}`);
+  }
+
+  /** Retire une séance ajoutée dont l'envoi est en cours ou a échoué. */
+  function removePending(id) {
+    const i = pendingSessions.findIndex((p) => p.id === id);
+    if (i < 0) return;
+    pendingSessions.splice(i, 1); // même tableau : un envoi en cours voit le retrait et supprime la séance créée
+    failed.delete(`add:${id}`);
     refreshAll();
   }
 
@@ -1595,24 +1659,12 @@
     return `${dateIso}T${hh}:${mm}:00`;
   }
 
-  function stagedCounts() {
-    return { adds: pendingSessions.length, edits: Object.keys(pendingEdits).length, deletes: pendingDeletes.size };
-  }
-
+  /** Bandeau affiché seulement quand un envoi a échoué. */
   function updatePendingBanner() {
-    const { adds, edits, deletes } = stagedCounts();
-    if (adds + edits + deletes === 0) {
-      el.pendingBanner.style.display = 'none';
-      document.body.classList.remove('has-pending');
-      return;
-    }
-    el.pendingBanner.style.display = 'flex';
-    document.body.classList.add('has-pending');
-    const parts = [];
-    if (adds) parts.push(`${adds} à ajouter`);
-    if (edits) parts.push(`${edits} à ${readOnly ? 'déplacer' : 'modifier'}`);
-    if (deletes) parts.push(`${deletes} à supprimer`);
-    el.pendingCount.textContent = parts.join(' · ');
+    const n = failed.size;
+    el.pendingBanner.style.display = n ? 'flex' : 'none';
+    document.body.classList.toggle('has-pending', n > 0);
+    if (n) el.pendingCount.textContent = `${n} changement${n > 1 ? 's' : ''} non envoyé${n > 1 ? 's' : ''} : ${[...new Set(failed.values())].join(' · ')}`;
   }
 
   function refreshAll() {
@@ -1621,133 +1673,187 @@
     renderLoadChart();
   }
 
-  // ── Confirmation puis envoi vers Intervals.icu ─────────────────
-  function openConfirmSendModal() {
-    const { adds, edits, deletes } = stagedCounts();
-    if (adds + edits + deletes === 0) return;
-
-    const addItems = pendingSessions.map((p) => `${sportIcon(p.type)} ${escHtml(p.name)} — ${fmtDateFR(p.date)}`);
-    const editItems = Object.entries(pendingEdits).map(([id, d]) => {
-      const original = findRealSessionById(id);
-      const moved = original && original.date !== d.date ? ` (déplacée depuis ${fmtDateFR(original.date)})` : '';
-      return `${sportIcon(d.type)} ${escHtml(d.name)} — ${fmtDateFR(d.date)}${moved}`;
-    });
-    const deleteItems = [...pendingDeletes].map((id) => {
-      const original = findRealSessionById(id);
-      return original ? `${sportIcon(original.type)} ${escHtml(original.name)} — ${fmtDateFR(original.date)}` : `séance #${escHtml(id)}`;
-    });
-
-    const section = (title, items) => (items.length
-      ? `<p><strong>${title} (${items.length})</strong></p><ul>${items.map((t) => `<li>${t}</li>`).join('')}</ul>`
-      : '');
-
-    el.confirmSendSummary.innerHTML =
-      section('➕ Séances à ajouter', addItems) +
-      section(readOnly ? '✎ Séances à déplacer' : '✎ Séances à modifier', editItems) +
-      section('🗑 Séances à supprimer', deleteItems);
-
-    el.confirmSendModal.style.display = 'flex';
+  // ── Envoi automatique vers Intervals.icu ───────────────────────
+  let toastTimer = null;
+  function hideToast() {
+    clearTimeout(toastTimer);
+    if (el.syncToast) el.syncToast.hidden = true;
+  }
+  /** Message bref en bas de l'écran ; `undo` ajoute un bouton « Annuler ». */
+  function showToast(text, undo) {
+    if (!el.syncToast) return;
+    clearTimeout(toastTimer);
+    el.syncToast.innerHTML = `<span>${escHtml(text)}</span>${undo ? '<button type="button" class="link-btn">Annuler</button>' : ''}`;
+    if (undo) el.syncToast.querySelector('button').addEventListener('click', () => { hideToast(); undo(); });
+    el.syncToast.hidden = false;
+    toastTimer = setTimeout(hideToast, undo ? 8000 : 4000);
   }
 
-  function closeConfirmSendModal() {
-    el.confirmSendModal.style.display = 'none';
+  /** Écriture sur le serveur. `keepalive` : l'envoi se termine même si on quitte la page juste après. */
+  async function postJson(url, payload) {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...payload, confirmed: true }),
+      keepalive: true,
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(body.error || `erreur ${res.status}`);
+    return body.result;
   }
 
-  /** Envoie effectivement les ajouts/modifications/suppressions en attente vers Intervals.icu — appelé uniquement après confirmation explicite. */
-  async function confirmSend() {
-    closeConfirmSendModal();
-    el.sendPendingBtn.disabled = true;
-    el.sendResult.innerHTML = '<div class="alert alert-info">Envoi en cours…</div>';
+  /** Relit les mois touchés en gardant l'ancien affichage jusqu'à la réponse. */
+  async function reloadMonths(athlete, gen, months) {
+    await Promise.all([...months].map(async (mk) => {
+      freshOnlyMonths.add(mk);
+      CapCache.remove(`cal:${athlete}:${mk}`);
+      if (gen !== athleteGen) return;
+      const seq = nextMonthSeq(mk);
+      const [y, m] = mk.split('-').map(Number);
+      const last = new Date(Date.UTC(y, m, 0)).getUTCDate();
+      try {
+        const body = await fetchJsonOrThrow(`/api/planning/calendar?${new URLSearchParams({ athleteId: athlete, start: `${mk}-01`, end: `${mk}-${String(last).padStart(2, '0')}` })}`);
+        if (gen === athleteGen && seq === monthSeq[mk]) calendarCache[mk] = body.calendar || [];
+      } catch (_) {
+        if (gen === athleteGen && seq === monthSeq[mk]) delete calendarCache[mk]; // relu au prochain affichage
+      }
+    }));
+  }
 
-    const touchedMonths = new Set();
-    // Mois d'origine d'une séance déplacée ou supprimée : à relire aussi, sinon elle y reste affichée.
-    const touchOriginal = (id) => {
-      const original = findRealSessionById(id);
-      if (original && original.date) touchedMonths.add(original.date.slice(0, 7));
+  /**
+   * Envoie le changement `key` à Intervals.icu. Un seul envoi à la fois par séance : si elle change
+   * encore pendant l'envoi, la boucle repart avec son dernier état. Les objets de l'athlète affiché au
+   * départ sont gardés : changer d'athlète n'interrompt pas l'envoi.
+   */
+  async function sync(key) {
+    const box = { sessions: pendingSessions, edits: pendingEdits, deletes: pendingDeletes, sending, failed };
+    const athlete = athleteId;
+    const gen = athleteGen;
+    box.failed.delete(key);
+    refreshAll();
+    if (box.sending.has(key)) return;
+    box.sending.add(key);
+    const id = key.slice(key.indexOf(':') + 1);
+    const months = new Set();
+    try {
+      const done = key.startsWith('add:') ? await sendAdd(box, athlete, id, months) : await sendEvent(box, athlete, id, months);
+      await reloadMonths(athlete, gen, months);
+      if (done) done.settle();
+      box.sending.delete(key);
+      if (gen !== athleteGen) return;
+      // Changée pendant la relecture : on renvoie.
+      if (box.edits[id] || box.deletes.has(id) || box.sessions.some((p) => p.id === id)) { sync(key); return; }
+      if (done && done.text) showToast(done.text, done.undo);
+    } catch (e) {
+      box.sending.delete(key);
+      hideToast();
+      // « HTTP 503 — {"error":"…"} » : seul le début est lisible.
+      const message = e instanceof TypeError ? 'connexion impossible' : String(e.message).split(' — {')[0];
+      if (gen !== athleteGen) {
+        showToast(`Un changement de l'athlète précédent n'a pas été envoyé : ${message}`);
+        return;
+      }
+      box.failed.set(key, message);
+    }
+    refreshAll();
+  }
+
+  /** Ajout d'une séance. L'identifiant externe est stable : la renvoyer la met à jour sans la doubler. */
+  async function sendAdd(box, athlete, id, months) {
+    let created = null;
+    let sent = null;
+    let p = box.sessions.find((x) => x.id === id);
+    while (p && JSON.stringify(p) !== sent) {
+      sent = JSON.stringify(p);
+      months.add(p.date.slice(0, 7));
+      const result = await postJson('/api/planning/send-bulk', {
+        athleteId: athlete,
+        events: [{
+          start_date_local: eventStartDateTime(p.date),
+          category: 'WORKOUT',
+          type: p.type,
+          name: p.name,
+          description: p.description,
+          moving_time: Math.round(p.moving_time),
+          icu_rpe: Math.round(p.rpe),
+          external_id: `dashboard-${p.id}`,
+        }],
+      });
+      created = Array.isArray(result) && result[0] && result[0].id != null ? String(result[0].id) : created;
+      p = box.sessions.find((x) => x.id === id);
+    }
+    if (!p) {
+      if (created) await postJson(`/api/planning/event/${encodeURIComponent(created)}/delete`, { athleteId: athlete });
+      return null;
+    }
+    const { name, date } = p;
+    return {
+      settle: () => {
+        const i = box.sessions.findIndex((x) => x.id === id && JSON.stringify(x) === sent);
+        if (i < 0) return;
+        box.sessions.splice(i, 1);
+        if (created) createdIds.set(id, created);
+      },
+      text: `« ${name} » ajoutée le ${fmtDateFR(date)}`,
+      undo: created ? () => toggleRealDelete(created) : null,
     };
-    let okCount = 0;
-    const errors = [];
+  }
 
-    if (pendingSessions.length) {
-      const events = pendingSessions.map((p) => ({
-        start_date_local: eventStartDateTime(p.date),
-        category: 'WORKOUT',
-        type: p.type,
-        name: p.name,
-        description: p.description,
-        moving_time: Math.round(p.moving_time),
-        icu_rpe: Math.round(p.rpe),
-        external_id: `dashboard-${p.id}`,
-      }));
-      try {
-        const res = await fetch('/api/planning/send-bulk', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ athleteId, events, confirmed: true }),
-        });
-        const body = await res.json();
-        if (!res.ok) throw new Error(body.error || "Échec de l'envoi des nouvelles séances.");
-        okCount += pendingSessions.length;
-        pendingSessions.forEach((p) => touchedMonths.add(p.date.slice(0, 7)));
-        pendingSessions = [];
-      } catch (e) {
-        errors.push(e.message);
-      }
+  /** Modification, déplacement ou suppression d'une séance déjà sur Intervals.icu. */
+  async function sendEvent(box, athlete, id, months) {
+    const original = findRealSessionById(id);
+    if (original && original.date) months.add(original.date.slice(0, 7));
+    let sent = null;
+    while (!box.deletes.has(id) && box.edits[id] && box.edits[id] !== sent) {
+      sent = box.edits[id];
+      months.add(sent.date.slice(0, 7));
+      await postJson(`/api/planning/event/${encodeURIComponent(id)}/update`, {
+        athleteId: athlete,
+        patch: readOnly ? { start_date_local: eventStartDateTime(sent.date) } : {
+          start_date_local: eventStartDateTime(sent.date),
+          type: sent.type,
+          name: sent.name,
+          description: sent.description,
+          moving_time: Math.round(sent.moving_time),
+          icu_rpe: Math.round(sent.rpe),
+        },
+      });
     }
+    const before = original && {
+      name: original.name || 'Séance',
+      type: original.type || 'Run',
+      rpe: original.rpe || 3,
+      description: original.description || '',
+      moving_time: original.moving_time || original.movingTime || 0,
+      date: original.date,
+    };
+    if (box.deletes.has(id)) {
+      await postJson(`/api/planning/event/${encodeURIComponent(id)}/delete`, { athleteId: athlete });
+      return {
+        settle: () => { box.deletes.delete(id); delete box.edits[id]; },
+        text: `« ${before ? before.name : 'Séance'} » supprimée`,
+        undo: before && before.date >= todayIso() ? () => addPendingSession(before.date, before) : null,
+      };
+    }
+    if (!sent) return null;
+    const moved = before && before.date !== sent.date;
+    return {
+      settle: () => { if (box.edits[id] === sent) delete box.edits[id]; },
+      text: moved ? `« ${sent.name} » déplacée au ${fmtDateFR(sent.date)}` : `« ${sent.name} » enregistrée`,
+      undo: before && (!moved || before.date >= todayIso()) ? () => { pendingEdits[id] = before; sync(`ev:${id}`); } : null,
+    };
+  }
 
-    for (const [id, data] of Object.entries(pendingEdits)) {
-      try {
-        const res = await fetch(`/api/planning/event/${encodeURIComponent(id)}/update`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            athleteId,
-            confirmed: true,
-            patch: readOnly ? { start_date_local: eventStartDateTime(data.date) } : {
-              start_date_local: eventStartDateTime(data.date),
-              type: data.type,
-              name: data.name,
-              description: data.description,
-              moving_time: Math.round(data.moving_time),
-              icu_rpe: Math.round(data.rpe),
-            },
-          }),
-        });
-        const body = await res.json();
-        if (!res.ok) throw new Error(body.error || `Échec de la modification de la séance #${id}.`);
-        okCount++;
-        touchedMonths.add(data.date.slice(0, 7));
-        touchOriginal(id);
-        delete pendingEdits[id];
-      } catch (e) {
-        errors.push(e.message);
-      }
+  /** Abandonne les changements qui n'ont pas pu partir : le calendrier d'Intervals.icu fait foi. */
+  function dropFailed() {
+    for (const key of [...failed.keys()]) {
+      const id = key.slice(key.indexOf(':') + 1);
+      const i = pendingSessions.findIndex((p) => p.id === id);
+      if (i >= 0) pendingSessions.splice(i, 1);
+      delete pendingEdits[id];
+      pendingDeletes.delete(id);
     }
-
-    for (const id of [...pendingDeletes]) {
-      try {
-        const res = await fetch(`/api/planning/event/${encodeURIComponent(id)}/delete`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ athleteId, confirmed: true }),
-        });
-        const body = await res.json();
-        if (!res.ok) throw new Error(body.error || `Échec de la suppression de la séance #${id}.`);
-        okCount++;
-        touchOriginal(id);
-        pendingDeletes.delete(id);
-      } catch (e) {
-        errors.push(e.message);
-      }
-    }
-
-    touchedMonths.forEach((mk) => { delete calendarCache[mk]; freshOnlyMonths.add(mk); });
-    if (errors.length) {
-      el.sendResult.innerHTML = `<div class="alert alert-error">${okCount} action(s) envoyée(s), ${errors.length} erreur(s) : ${escHtml(errors.join(' · '))}</div>`;
-    } else {
-      el.sendResult.innerHTML = `<div class="alert alert-success">✅ ${okCount} action(s) envoyée(s) avec succès dans Intervals.icu.</div>`;
-    }
-    el.sendPendingBtn.disabled = false;
+    failed.clear();
     refreshAll();
   }
 
@@ -1798,47 +1904,27 @@
       }, 0);
   }
 
-  /** Ajuste le total serveur (déjà testé) de la semaine en cours avec les modifs/suppressions en attente, pour un affichage en direct. */
-  function currentWeekStagedDelta() {
-    const touchedIds = new Set([...Object.keys(pendingEdits), ...pendingDeletes]);
-    if (!touchedIds.size) return 0;
-    const weekStart = currentWeekIso();
-    const weekEnd = addDaysIso(weekStart, 6);
-    let delta = 0;
+  /** Charge qui reste à faire cette semaine, à partir d'aujourd'hui : séances et courses pas encore
+   * réalisées (même règle que le Dashboard). */
+  function weekRemainingLoad(week) {
+    const today = todayIso();
+    const end = addDaysIso(week, 6);
+    const counts = (date) => date >= today && date >= week && date <= end;
+    let load = pendingSessions.filter((p) => counts(p.date)).reduce((t, p) => t + pendingLoad(p), 0);
     for (const s of allRealSessionsInCache()) {
-      if (s.id == null || !touchedIds.has(String(s.id))) continue;
-      const key = String(s.id);
-      const durMin = s.moving_time ? Math.round(s.moving_time / 60) : (s.movingTime ? Math.round(s.movingTime / 60) : null);
-      const rawLoad = realSessionLoad(s, durMin) || 0;
-      const inWeekOriginal = s.date >= weekStart && s.date <= weekEnd;
-      if (pendingDeletes.has(key)) {
-        if (inWeekOriginal) delta -= rawLoad;
-        continue;
-      }
-      const edit = pendingEdits[key];
-      if (edit) {
-        const editedDurMin = edit.moving_time ? Math.round(edit.moving_time / 60) : durMin;
-        const newLoad = realSessionLoad({ ...s, ...edit, trainingLoad: null }, editedDurMin) || 0;
-        const inWeekNew = edit.date >= weekStart && edit.date <= weekEnd;
-        if (inWeekOriginal) delta -= rawLoad;
-        if (inWeekNew) delta += newLoad;
-      }
+      if (s.status === 'done' || s.status === 'extra' || pendingDeletes.has(String(s.id))) continue;
+      const x = { ...s, ...(pendingEdits[String(s.id)] || {}) };
+      if (counts(x.date)) load += ((x.rpe || 0) * (x.moving_time || x.movingTime || 0)) / 60;
     }
-    return delta;
+    return load;
   }
 
   /**
-   * Charge totale d'une semaine pour l'ACWR prévisionnel : pour la semaine en cours, projection
-   * "pure plan" (charge déjà planifiée sur Intervals.icu pour toute la semaine + séances en attente
-   * non envoyées), sans mélanger le réel déjà fait — même logique que le dashboard. Pour les semaines
-   * futures : charge déjà envoyée sur Intervals.icu (calendrier en cache) + séances en attente. Le
-   * tout ajusté en direct par les modifications/suppressions en attente.
+   * Charge totale d'une semaine pour l'ACWR. Semaine en cours : réalisé + ce qui reste à faire. Semaines
+   * suivantes : tout ce qui est planifié. Les changements en cours d'envoi sont déjà comptés.
    */
   function weekTotalLoad(week) {
-    if (week === currentWeekIso()) {
-      const plannedTotal = (chronicData && chronicData.currentWeekPlannedTotal) || 0;
-      return Math.max(0, plannedTotal + currentWeekStagedDelta() + weekPendingLoad(week));
-    }
+    if (week === currentWeekIso()) return pastWeekFoster(week) + weekRemainingLoad(week);
     return weekRealLoad(week) + weekPendingLoad(week);
   }
 
@@ -1860,7 +1946,7 @@
       loads.push(weekTotalLoad(week));
     }
     const windowVals = loads.slice(-4);
-    if (windowVals.length >= 3) return windowVals.reduce((s, v) => s + v, 0) / windowVals.length;
+    if (windowVals.length >= 4) return windowVals.reduce((s, v) => s + v, 0) / windowVals.length;
     return chronicData ? chronicData.chronic : 0;
   }
 
@@ -1877,7 +1963,7 @@
     return planWeeks.map((week) => {
       const weeklyLoad = weekTotalLoad(week);
       const windowVals = loads.slice(-4);
-      const chronic = windowVals.length >= 3 ? windowVals.reduce((s, v) => s + v, 0) / windowVals.length : 0;
+      const chronic = windowVals.length >= 4 ? windowVals.reduce((s, v) => s + v, 0) / windowVals.length : 0;
       const acwr = chronic > 0 ? weeklyLoad / chronic : null;
       loads.push(weeklyLoad);
       return { week, weeklyLoad, chronic, acwr, isCurrentWeek: week === currentWeekIso() };
@@ -1950,14 +2036,12 @@
     // mises à jour en direct à chaque ajout/retrait de séance en attente.
     const realBars = timelineWeeks.map((week, i) => {
       if (i < nRealized) return Math.round(realized[i].load);
-      if (week === currentWeekIso() && chronicData && chronicData.currentWeekActual && chronicData.currentWeekActual.week === week) {
-        return Math.round(chronicData.currentWeekActual.weekly_load || 0);
-      }
+      if (week === currentWeekIso()) return Math.round(pastWeekFoster(week));
       return 0;
     });
     const plannedBars = timelineWeeks.map((week, i) => {
       if (i < nRealized) return 0;
-      if (week === currentWeekIso()) return Math.round(weekPendingLoad(week));
+      if (week === currentWeekIso()) return Math.round(weekRemainingLoad(week));
       return Math.round(weekTotalLoad(week));
     });
 
@@ -2385,9 +2469,13 @@
       bootSeededMonthKey = null;
       chronicData = null;
       calendarCache = {};
+      // Nouveaux objets : les envois en cours de l'athlète précédent se terminent sur les anciens.
       pendingSessions = [];
       pendingEdits = {};
-      pendingDeletes.clear();
+      pendingDeletes = new Set();
+      sending = new Set();
+      failed = new Map();
+      hideToast();
       loadChronicData();
       zoneHistory = null;
       zoneHistoryBySport = {};
@@ -2409,16 +2497,14 @@
     if (date) addManualPlanSession(date);
   });
 
-  el.clearPendingBtn.addEventListener('click', () => {
-    pendingSessions = [];
-    pendingEdits = {};
-    pendingDeletes.clear();
-    refreshAll();
+  el.clearPendingBtn.addEventListener('click', dropFailed);
+  el.sendPendingBtn.addEventListener('click', () => [...failed.keys()].forEach((key) => sync(key)));
+  // Un envoi a échoué, ou n'a pas encore abouti : prévenir avant de quitter la page.
+  window.addEventListener('beforeunload', (e) => {
+    if (!failed.size) return;
+    e.preventDefault();
+    e.returnValue = '';
   });
-  el.sendPendingBtn.addEventListener('click', openConfirmSendModal);
-  el.confirmSendCancel.addEventListener('click', closeConfirmSendModal);
-  el.confirmSendModal.addEventListener('click', (e) => { if (e.target === el.confirmSendModal) closeConfirmSendModal(); });
-  el.confirmSendOk.addEventListener('click', confirmSend);
 
   el.prevMonth.addEventListener('click', () => shiftPeriod(-1));
   el.nextMonth.addEventListener('click', () => shiftPeriod(1));
@@ -2454,8 +2540,7 @@
     if (removeBtn) {
       const chip = removeBtn.closest('.session-chip');
       if (chip && chip.dataset.pendingId) {
-        pendingSessions = pendingSessions.filter((p) => p.id !== chip.dataset.pendingId);
-        refreshAll();
+        removePending(chip.dataset.pendingId);
       } else if (chip && chip.dataset.eventId) {
         toggleRealDelete(chip.dataset.eventId);
       }
@@ -2468,6 +2553,10 @@
     const realChip = e.target.closest('.session-chip.real');
     if (realChip && realChip.dataset.eventId) {
       const status = realChip.dataset.status;
+      if (realChip.dataset.race && status !== 'done') {
+        window.location.href = `/competition?athleteId=${encodeURIComponent(athleteId)}`;
+        return;
+      }
       if (status === 'done' || status === 'missed' || status === 'extra') {
         openRecapModal(realChip.dataset.eventId);
       } else {
@@ -2487,14 +2576,16 @@
   el.editRpe.addEventListener('input', updateEditComputedInfo);
 
   // Fenêtre d'une séance, sur téléphone : supprimer, copier, déplacer.
-  const chipRef = () => ({ dataset: editingPendingId ? { pendingId: editingPendingId } : { eventId: editingRealId } });
+  const chipRef = () => { followCreated(); return { dataset: editingPendingId ? { pendingId: editingPendingId } : { eventId: editingRealId } }; };
   if (el.editDelete) {
     el.editDelete.addEventListener('click', () => {
-      if (editingPendingId) pendingSessions = pendingSessions.filter((p) => p.id !== editingPendingId);
+      followCreated();
+      const pendingId = editingPendingId;
       const realId = editingRealId;
+      const isDraft = Boolean(draftSession);
       closeEditModal();
       if (realId) toggleRealDelete(realId);
-      else refreshAll();
+      else if (!isDraft) removePending(pendingId);
     });
     el.editCopy.addEventListener('click', () => { copySessionFromChip(chipRef()); closeEditModal(); });
   }
@@ -2503,7 +2594,14 @@
     el.recapCopy.addEventListener('click', () => { closeRecapModal(); copySessionFromChip({ dataset: { eventId: recapId } }); });
   }
   if (el.recapMoveDate) {
-    el.recapMoveDate.addEventListener('change', () => { if (el.recapMoveDate.value) moveRealSession(recapId, el.recapMoveDate.value); });
+    // Le déplacement part au bouton, pas à chaque date parcourue dans le sélecteur de l'iPhone.
+    const movedTo = () => {
+      const s = findRealSessionById(recapId);
+      const date = el.recapMoveDate.value;
+      return s && date && date !== (pendingEdits[recapId] || s).date ? date : null;
+    };
+    el.recapMoveDate.addEventListener('change', () => { el.recapClose.textContent = movedTo() ? 'Déplacer' : 'Fermer'; });
+    el.recapClose.addEventListener('click', () => { const date = movedTo(); if (date) moveRealSession(recapId, date); });
   }
 
   if (el.recapClose) el.recapClose.addEventListener('click', closeRecapModal);

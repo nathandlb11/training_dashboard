@@ -6,28 +6,17 @@ const { prepareActivities, calculatePlanningTargets, effectiveRpeForPlanned } = 
 const { dateOnly, addDaysIso, weekStartMonday, todayIso, compareIso } = require('./dateUtils');
 const { fmtTime } = require('./format');
 const sessionLoad = require('./sessionLoad.json');
-const { classifyPlannedSessions, realizedActivityZones } = require('./dashboardData');
+const { classifyPlannedSessions, realizedActivityZones, buildDailyAcwr } = require('./dashboardData');
+const { linkSameDay } = require('./sessionLink');
+const { dplusOf } = require('./raceEvents');
+const { distanceFromName } = require('./racePrediction');
+
+const RACE_CATEGORIES = ['RACE_A', 'RACE_B', 'RACE_C'];
 
 const NUM = (v, def = 0) => {
   const n = Number(v);
   return Number.isFinite(n) ? n : def;
 };
-
-/**
- * Charge Foster totale déjà planifiée (calendrier Intervals.icu) sur l'ensemble de la semaine en
- * cours (réalisée ou non) — sert de projection "pure plan" pour l'ACWR prévisionnel de la semaine
- * en cours, cohérente avec le même calcul côté dashboard (totalPlannedDaily).
- */
-async function getCurrentWeekPlannedTotal(apiKey, athleteId) {
-  const weekStart = weekStartMonday(todayIso());
-  const weekEnd = addDaysIso(weekStart, 6);
-  const raw = await fetchCalendarEvents(apiKey, weekStart, weekEnd, athleteId);
-  if (!raw?.length) return 0;
-
-  return raw
-    .filter((e) => ['WORKOUT', 'PLAN'].includes(String(e.category || '').toUpperCase()))
-    .reduce((sum, e) => sum + (effectiveRpeForPlanned(e.type, e.name, e.icu_rpe) * NUM(e.moving_time, 0)) / 60, 0);
-}
 
 /** Charge chronique actuelle (pour le planificateur de semaine). */
 async function getChronicLoad(apiKey, athleteId, historyStart, historyEnd) {
@@ -38,14 +27,10 @@ async function getChronicLoad(apiKey, athleteId, historyStart, historyEnd) {
   const targets = calculatePlanningTargets(df);
   if (!targets) return null;
 
-  let currentWeekPlannedTotal = 0;
-  try {
-    currentWeekPlannedTotal = await getCurrentWeekPlannedTotal(apiKey, athleteId);
-  } catch (_) {
-    // Aide au calcul uniquement : une erreur ici ne doit pas bloquer l'affichage de la charge chronique.
-  }
-
-  return { ...targets, currentWeekPlannedTotal };
+  // ACWR du jour, le même que celui du Dashboard.
+  const today = todayIso();
+  const daily = buildDailyAcwr(df, [], today, today).today;
+  return { ...targets, acwrToday: daily ? daily.acwr : null };
 }
 
 /** Athlète dont lire les notes sur l'activité ; null si elle n'a aucun message (`icu_chat_id` absent). */
@@ -71,9 +56,10 @@ async function getActivityNotes(apiKey, activityId, authorId) {
  * réalisation (`done`/`missed`/`today`/`upcoming`, via le lien `paired_activity_id` -> activité réelle,
  * même logique que dashboardData.js's buildCurrentWeekSessions) et du % de complétion de la charge
  * Foster prévue vs réellement effectuée — sert au code couleur des séances passées côté calendrier.
- * Inclut aussi les activités réelles non planifiées ("hors plan", `status: 'extra'`) de la période.
+ * Inclut aussi les activités réelles non planifiées ("hors plan", `status: 'extra'`) de la période et,
+ * avec `races`, les courses (RACE_A/B/C, `isRace`).
  */
-async function getPlannedCalendar(apiKey, athleteId, start, end) {
+async function getPlannedCalendar(apiKey, athleteId, start, end, { races = false } = {}) {
   // Trois lectures indépendantes, lancées ensemble : le calendrier n'attend que la plus lente.
   const [raw, rawActivities, profile] = await Promise.all([
     fetchCalendarEvents(apiKey, start, end, athleteId),
@@ -84,7 +70,10 @@ async function getPlannedCalendar(apiKey, athleteId, start, end) {
   const dfById = new Map(df.filter((a) => a.id != null).map((a) => [String(a.id), a]));
   const today = todayIso();
 
-  const plannedRaw = (raw || []).filter((e) => ['WORKOUT', 'PLAN'].includes(String(e.category || '').toUpperCase()));
+  // Séances faites mais non liées par Intervals.icu : rapprochées ici (même jour, même sport).
+  const events = linkSameDay(raw, df);
+  const isRaceEvent = (e) => RACE_CATEGORIES.includes(String(e.category || '').toUpperCase());
+  const plannedRaw = events.filter((e) => ['WORKOUT', 'PLAN'].includes(String(e.category || '').toUpperCase()));
   // Minutes par zone (EF / grise / sub-seuil / VO2) de chaque séance, d'après son workout_doc :
   // alimente le graphique "Travail par zone" du calendrier.
   const zonesById = classifyPlannedSessions(
@@ -93,15 +82,16 @@ async function getPlannedCalendar(apiKey, athleteId, start, end) {
   );
 
   const linkedActivityIds = new Set(
-    plannedRaw.filter((e) => e.paired_activity_id != null).map((e) => String(e.paired_activity_id))
+    [...plannedRaw, ...(races ? events.filter(isRaceEvent) : [])].filter((e) => e.paired_activity_id != null).map((e) => String(e.paired_activity_id))
   );
 
-  const planned = plannedRaw.map((e) => {
+  const planned = [...plannedRaw, ...(races ? events.filter(isRaceEvent) : [])].map((e) => {
+    const isRace = isRaceEvent(e);
     const date = dateOnly(e.start_date_local || e.start_date);
     const movingTime = e.moving_time || 0;
     // rpe effectif (icu_rpe réel s'il existe, sinon heuristique par nom/sport) : même logique que le
     // dashboard/aide-planif pour que la charge Foster affichée soit cohérente partout.
-    const rpe = effectiveRpeForPlanned(e.type, e.name, e.icu_rpe);
+    const rpe = isRace ? sessionLoad.race.rpe : effectiveRpeForPlanned(e.type, e.name, e.icu_rpe);
     const plannedLoad = Math.round((rpe * movingTime) / 60);
     // Intervals.icu ne renvoie PAS `activity_id` sur les événements calendrier réalisés : le lien
     // vers l'activité réelle se fait via `paired_activity_id` (id de l'activité, ex. "i123456").
@@ -110,12 +100,12 @@ async function getPlannedCalendar(apiKey, athleteId, start, end) {
 
     let status;
     if (done) status = 'done';
-    else if (compareIso(date, today) < 0) status = 'missed';
+    else if (compareIso(date, today) < 0) status = isRace ? 'past' : 'missed';
     else if (date === today) status = 'today';
     else status = 'upcoming';
 
     const realLoad = real ? Math.round(real.foster_load) : null;
-    const completionPct = plannedLoad > 0 ? Math.round(((realLoad || 0) / plannedLoad) * 100) : null;
+    const completionPct = plannedLoad > 0 && !isRace ? Math.round(((realLoad || 0) / plannedLoad) * 100) : null;
 
     return {
       id: e.id ?? null,
@@ -145,6 +135,12 @@ async function getPlannedCalendar(apiKey, athleteId, start, end) {
       realNote: real ? real.description || '' : '',
       noteAuthorId: real ? noteAuthorId(real) : null,
       zones: e.id != null ? zonesById[String(e.id)] || null : null,
+      ...(isRace ? {
+        isRace: true,
+        priority: String(e.category).slice(-1).toUpperCase(),
+        distanceM: NUM(e.distance, 0) || distanceFromName(e.name) || null,
+        dplusM: dplusOf(e.description),
+      } : {}),
     };
   });
 
@@ -183,10 +179,7 @@ async function getPlannedCalendar(apiKey, athleteId, start, end) {
   return [...planned, ...extra].sort((a, b) => (a.date || '').localeCompare(b.date || ''));
 }
 
-const RACE_CATEGORIES = ['RACE_A', 'RACE_B', 'RACE_C'];
-
-/** Comme getPlannedCalendar, mais inclut aussi les courses (RACE_A/B/C) — utilisé uniquement par
- * l'export CSV du planning ; l'affichage calendrier (getPlannedCalendar) continue lui de les exclure. */
+/** Séances planifiées et courses d'une période, sans les activités réalisées : export CSV du planning. */
 async function getPlannedCalendarWithRaces(apiKey, athleteId, start, end) {
   const raw = await fetchCalendarEvents(apiKey, start, end, athleteId);
   if (!raw || !raw.length) return [];

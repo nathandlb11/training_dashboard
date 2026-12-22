@@ -160,8 +160,15 @@ const PLANNING_PHASE_TARGETS = {
 };
 
 function calculatePlanningTargets(activities) {
-  const metrics = calculateLoadMetrics(activities);
-  const currentWeek = weekStartMonday(todayIso());
+  // Jusqu'à aujourd'hui, semaines sans séance comprises : elles comptent dans la charge chronique.
+  const today = todayIso();
+  const daily = dailyLoad(activities);
+  const last = daily.length ? daily[daily.length - 1].date : null;
+  if (last && compareIso(last, today) < 0) {
+    daily.push(...dateRangeIso(addDaysIso(last, 1), today).map((date) => ({ date, foster_load: 0 })));
+  }
+  const metrics = weeklyMetricsFromDaily(daily);
+  const currentWeek = weekStartMonday(today);
   const completed = metrics.filter((m) => compareIso(m.week, currentWeek) < 0);
   const source = completed.length ? completed : metrics;
   const valid = source.filter((m) => m.chronic_load_4w != null && m.chronic_load_4w > 0);
@@ -248,53 +255,26 @@ function sportForWorkoutType(type) {
 }
 
 /**
- * Étend le calcul ACWR avec les séances planifiées (passées et futures).
- * futureDaily : [{date, foster_load}] issu des événements WORKOUT/PLAN/RACE.
+ * Étend le calcul ACWR aux semaines à venir. Semaine en cours : charge réalisée + séances qui restent à
+ * faire, donc l'ACWR de dimanche si le plan est suivi (même définition que l'ACWR du jour : 7 jours ÷
+ * moyenne hebdomadaire des 28 jours d'avant).
+ * remainingDaily : [{date, foster_load}] des séances et courses restantes (aujourd'hui compris).
  */
-function calculateForecastAcwr(pastActivities, futureDaily) {
-  if (!pastActivities.length || !futureDaily.length) return [];
-
-  const daily = dailyLoad(pastActivities).map((d) => ({ date: d.date, foster_load: d.foster_load }));
+function calculateForecastAcwr(pastActivities, remainingDaily) {
+  const daily = dailyLoad(pastActivities);
   if (!daily.length) return [];
 
   const today = todayIso();
-  const currentWeekStart = weekStartMonday(today);
-
-  const planByDate = new Map(futureDaily.map((d) => [d.date, d.foster_load]));
-  const pastByDate = new Map(daily.map((d) => [d.date, d.foster_load]));
-
-  const allDates = [...pastByDate.keys(), ...planByDate.keys()];
-  const minDate = allDates.reduce((a, b) => (compareIso(a, b) < 0 ? a : b));
-  const maxDate = allDates.reduce((a, b) => (compareIso(a, b) > 0 ? a : b));
-
-  const combined = dateRangeIso(minDate, maxDate).map((date) => {
-    const planLoad = planByDate.has(date) ? planByDate.get(date) : null;
-    const pastLoad = pastByDate.get(date) || 0;
-    const isCurrentWeek = weekStartMonday(date) === currentWeekStart;
-
-    // Semaine en cours (terminée ou non) : l'ACWR prévisionnel doit rester une projection pure du
-    // plan, sans se mélanger au réel déjà fait — sinon il ne dit plus rien du plan lui-même.
-    // Semaine strictement passée sans activité réelle : jour de repos (0), on ne ressuscite pas une
-    // vieille séance planifiée jamais réalisée (ça gonflerait la charge chronique historique).
-    let fosterLoad;
-    if (isCurrentWeek || compareIso(date, today) > 0) {
-      fosterLoad = planLoad || 0;
-    } else if (pastLoad > 0) {
-      fosterLoad = pastLoad;
-    } else {
-      fosterLoad = 0;
-    }
-
-    return { date, foster_load: fosterLoad, plan_load: planLoad };
-  });
-
-  const weeklyAll = weeklyMetricsFromDaily(combined);
-
-  for (const w of weeklyAll) {
-    w.is_forecast = compareIso(w.week, currentWeekStart) >= 0;
+  const loads = new Map(daily.map((d) => [d.date, d.foster_load]));
+  for (const d of remainingDaily) {
+    if (compareIso(d.date, today) >= 0) loads.set(d.date, (loads.get(d.date) || 0) + d.foster_load);
   }
+  const lastDate = [...loads.keys()].reduce((a, b) => (compareIso(a, b) > 0 ? a : b), today);
+  const weekly = weeklyMetricsFromDaily(dateRangeIso(daily[0].date, lastDate).map((date) => ({ date, foster_load: loads.get(date) || 0 })));
 
-  return weeklyAll;
+  const currentWeekStart = weekStartMonday(today);
+  for (const w of weekly) w.is_forecast = compareIso(w.week, currentWeekStart) >= 0;
+  return weekly;
 }
 
 // ============================================================

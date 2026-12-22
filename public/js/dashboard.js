@@ -527,7 +527,7 @@
     if (row.isFuture || row.rest > 0) cells.push(cell(fmtInt(row.rest), row.isFuture ? 'prévu' : 'encore prévu'));
     if (loadMode === 'foster') {
       if (cells.length < 2) cells.push(cell(row.chronic > 0 ? fmtInt(row.chronic) : '–', 'chronique'));
-      cells.push(cell(AcwrGauge.fmt(row.acwr), row.isFuture || row.isCurrent ? 'ACWR prévu' : 'ACWR'));
+      cells.push(cell(AcwrGauge.fmt(row.acwr), row.isFuture || row.isCurrent ? 'ACWR dimanche' : 'ACWR'));
     }
     el.innerHTML = `<div class="card-top"><h4 class="field-sub">${weekTitle(row.week)}</h4><span class="caption">${row.race ? `🏁 ${escapeHtml(row.race)}` : `${matchMedia('(hover: hover)').matches ? 'clique sur' : 'touche'} une barre pour changer`}</span></div><div class="week-cells">${cells.join('')}</div>`;
     return row;

@@ -419,6 +419,32 @@ async function racePredictionReport(apiKey, athleteId, today) {
   };
 }
 
+const ROAD_DISTANCES = [
+  { label: '5 km', distanceM: 5000 },
+  { label: '10 km', distanceM: 10000 },
+  { label: 'Semi', distanceM: 21097.5 },
+  { label: 'Marathon', distanceM: 42195 },
+];
+
+/**
+ * Chronos sur route de l'onglet Athlète : même calcul que l'onglet Compétition, au jour de la course
+ * visée (sinon aujourd'hui), pour qu'une même distance donne le même chrono partout.
+ */
+async function roadPredictions(apiKey, athleteId, today) {
+  const events = await fetchCalendarEvents(apiKey, addDaysIso(today, -WINDOW_DAYS), addDaysIso(today, 365), athleteId).catch(() => []);
+  const goal = pickRaceGoal(raceEventsOf(events), today);
+  const date = goal ? goal.date : today;
+  const out = [];
+  // L'une après l'autre : la première met en cache les séances que les suivantes relisent.
+  for (const d of ROAD_DISTANCES) {
+    const r = await predictRace(apiKey, athleteId, { date, name: d.label, type: 'Run', distanceM: d.distanceM }, today);
+    if (r && r.prediction) out.push({ ...d, ...r.prediction });
+  }
+  const profile = await fetchAthleteProfile(apiKey, athleteId).catch(() => null);
+  const run = (profile && Array.isArray(profile.sportSettings) ? profile.sportSettings : []).find((s) => (s.types || []).includes('Run')) || {};
+  return { goal: goal ? { name: goal.name, date: goal.date } : null, thresholdPace: num(run.threshold_pace) > 0 ? num(run.threshold_pace) : null, predictions: out };
+}
+
 /** Version texte du rapport, pour Claude. */
 function reportToText(r) {
   if (!r.goal) return 'Aucune course (RACE_A/B/C) planifiée sur Intervals.icu dans les 12 prochains mois.';
@@ -451,5 +477,5 @@ function reportToText(r) {
 
 module.exports = {
   buildFormSummary, formZone, FORM_ZONES, predictRace, testCandidates, vdotFromThresholdSpeed, pickRaceGoal, distanceFromName,
-  raceEventsOf, racePredictionReport, reportToText, TEST_RE,
+  raceEventsOf, racePredictionReport, roadPredictions, reportToText, TEST_RE,
 };

@@ -79,7 +79,7 @@ router.get('/api/planning/calendar', async (req, res) => {
 
   try {
     const { athleteId = '0', start, end } = req.query;
-    const calendar = await getPlannedCalendar(apiKey, athleteId, start, end);
+    const calendar = await getPlannedCalendar(apiKey, athleteId, start, end, { races: true });
     res.json({ calendar });
   } catch (e) {
     res.status(500).json({ error: e.message });

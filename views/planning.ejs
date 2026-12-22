@@ -19,8 +19,8 @@
           <div id="pendingBanner" class="pending-banner" style="display:none;">
             <span id="pendingCount"></span>
             <div style="display:flex;gap:8px;align-items:center;">
-              <button class="btn-ghost" id="clearPendingBtn">Tout annuler</button>
-              <button id="sendPendingBtn">Envoyer<span class="send-target"> à Intervals.icu</span></button>
+              <button class="btn-ghost" id="clearPendingBtn">Abandonner</button>
+              <button id="sendPendingBtn">Réessayer</button>
             </div>
           </div>
 
@@ -85,7 +85,7 @@
     </div>
   </div>
 
-  <!-- Modal : modifier une séance (en attente ou déjà envoyée) -->
+  <!-- Modal : modifier une séance -->
   <div id="editModal" class="modal-overlay">
     <div class="modal-dialog">
       <p class="modal-title"><%= readOnly ? 'Séance planifiée' : 'Modifier la séance' %></p>
@@ -115,18 +115,8 @@
     </div>
   </div>
 
-  <!-- Modal : confirmation avant envoi à Intervals.icu -->
-  <div id="confirmSendModal" class="modal-overlay">
-    <div class="modal-dialog">
-      <p class="modal-title">Confirmer l'envoi à Intervals.icu</p>
-      <div id="confirmSendSummary"></div>
-      <p class="caption" style="margin-top:10px;"><%= readOnly ? 'Les nouvelles dates seront enregistrées sur Intervals.icu.' : 'Cette action va créer, modifier ou supprimer des séances directement sur Intervals.icu.' %></p>
-      <div class="modal-actions">
-        <button class="btn-ghost" id="confirmSendCancel">Annuler</button>
-        <button id="confirmSendOk">✅ Confirmer l'envoi</button>
-      </div>
-    </div>
-  </div>
+  <!-- Changement envoyé à Intervals.icu : confirmation brève, avec « Annuler » -->
+  <div id="syncToast" class="sync-toast" role="status" hidden></div>
 
   <!-- Modal : séance passée (réalisée, manquée ou hors plan) : métriques + analyse avancée -->
   <div id="recapModal" class="modal-overlay">

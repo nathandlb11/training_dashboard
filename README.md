@@ -30,6 +30,13 @@ filtres interactifs.
   consultation des séances déjà planifiées, planificateur de semaine
   (répartition CAP/Vélo/Muscu à partir de la charge chronique et d'un
   objectif d'ACWR) avec tableau éditable et graphique de répartition.
+  Chaque changement du calendrier (ajout, modification, déplacement, suppression) part aussitôt vers
+  Intervals.icu, sans confirmation : un message propose « Annuler », et un bandeau « Réessayer » n'apparaît
+  qu'en cas d'échec. Les courses y sont affichées (sans durée prévue, elles comptent 0 de charge).
+- **ACWR** : une seule définition partout, charge des 7 derniers jours ÷ moyenne hebdomadaire des 28 jours
+  d'avant. « Aujourd'hui » = réalisé seulement ; « dimanche » = réalisé + séances et courses qui restent.
+- **Séances non liées par Intervals.icu** : `src/sessionLink.js` les rapproche de l'activité du même jour et
+  du même sport (au moins un tiers de la durée prévue). Rien n'est écrit sur Intervals.icu.
 
 ## Installation
 
@@ -150,7 +157,8 @@ Code : `src/racePrediction.js`. Détail lisible par Claude : `GET /api/coach/pre
   (1,05 à 1,25), sinon 1,15. Pondération :
   ancienneté (demi-vie 12 mois) × proximité de distance. Médiane pondérée, quartiles = fourchette
   (±4 % au moins). API coach : `GET /api/coach/prediction-trail?distance_km=&dplus=`.
-- **Athlète → Tests** : chronos sur 5 km, 10 km, semi et marathon d'après le meilleur VDOT des records.
+- **Athlète → Tests** : chronos sur 5 km, 10 km, semi et marathon avec le même calcul (allure seuil réglée).
+  Un record plus lent que l'allure seuil réglée n'est pas proposé comme réglage.
 
 ## Vitesse de chargement
 
@@ -291,6 +299,7 @@ src/
   heatmapData.js             traces GPS simplifiées et encodées pour la carte
   athletes.js                liste des athlètes (compte coach)
   planningData.js            charge chronique + calendrier planifié
+  sessionLink.js             lien séance prévue ↔ activité du même jour
   coachData.js               données et ajout de séances pour l'API de Claude
   format.js                  formatage des durées (UMD)
   dateUtils.js                utilitaires de dates (semaines lundi→dimanche)

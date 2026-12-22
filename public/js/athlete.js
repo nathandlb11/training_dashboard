@@ -401,6 +401,7 @@
       }, (data) => {
         if (gen !== fieldGen) return;
         showField(isRide ? rideFieldHtml(data) : runFieldHtml(data));
+        if (!isRide) loadPredictions();
       });
     } catch (e) {
       if (gen !== fieldGen || e.shownFromCache) return;
@@ -447,12 +448,15 @@
     const out = [];
     if (d.vdot) {
       const v = d.vdot.thresholdSpeed;
-      out.push({ label: 'Allure seuil', value: paceOf(v), current: pace, method: `88 % du VDOT ${d.vdot.value} (${d.vdot.from})`, values: { threshold_pace: round(v, 4) }, gap: gapWith(v, cur.threshold_pace), watch: true });
+      // Un record n'est pas forcément un effort maximal : plus rapide que le réglage, il montre que le
+      // seuil a progressé ; plus lent, il ne prouve rien et n'est pas proposé.
+      const slower = cur.threshold_pace > 0 && v <= cur.threshold_pace;
+      out.push({ label: 'Allure seuil', value: paceOf(v), current: pace, method: `${slower ? 'au moins cette allure, ' : ''}88 % du VDOT ${d.vdot.value} (${d.vdot.from})`, values: slower ? null : { threshold_pace: round(v, 4) }, gap: gapWith(v, cur.threshold_pace), watch: !slower });
     }
     out.push(...hrEstimates(d.hr, 'run'));
     if (d.criticalSpeed) {
       const v = d.criticalSpeed.speed;
-      out.push({ label: 'Vitesse critique', value: paceOf(v), current: pace, method: `limite haute du seuil, modèle Intervals.icu (D' ${Math.round(d.criticalSpeed.dPrime)} m)`, values: { threshold_pace: round(v, 4) } });
+      out.push({ label: 'Vitesse critique', value: paceOf(v), current: pace, method: `limite haute du seuil, modèle Intervals.icu (D' ${Math.round(d.criticalSpeed.dPrime)} m)`, values: cur.threshold_pace > 0 && v <= cur.threshold_pace ? null : { threshold_pace: round(v, 4) } });
     }
     if (d.vdot) out.push({ label: 'VMA estimée', value: `${String(round(d.vdot.vmaKmh, 1)).replace('.', ',')} km/h`, method: `${C.fmtPace(3600 / d.vdot.vmaKmh)}/km, vVO2max de Daniels` });
     return out;
@@ -493,13 +497,32 @@
       ${others.length ? `<details class="more-list"><summary>${others.length} ${review.length ? 'autre' : 'estimation'}${others.length > 1 ? 's' : ''}${review.length ? ` estimation${others.length > 1 ? 's' : ''}` : ''}</summary>${others.map((e) => estimateRow(e, s)).join('')}</details>` : ''}</div>`;
   }
 
-  /** Chronos prédits sur 5 km, 10 km, semi et marathon d'après le meilleur VDOT de la période. */
-  function predictionsHtml(vdot) {
-    const races = vdot ? C.predictRaces(vdot.value) : [];
-    if (!races.length) return '';
-    return `<div class="card"><div class="card-top"><h3 class="card-title">Chronos prédits</h3><span class="caption">VDOT ${String(vdot.value).replace('.', ',')}</span></div>
-      <div class="value-row">${races.map((r) => `<div><span>${r.label}</span><strong>${C.fmtHms(r.timeS)}</strong><span>${C.fmtPace(r.paceS)}/km</span></div>`).join('')}</div>
-      <p class="caption">D'après ton record sur ${escHtml(vdot.from)}, à plat et avec une préparation adaptée.</p></div>`;
+  /** Chronos prédits : même calcul que l'onglet Compétition (allure seuil réglée), pas les records. */
+  let predGen = 0;
+  async function loadPredictions() {
+    const gen = ++predGen;
+    const id = athleteId;
+    const slot = () => (gen === predGen ? $('predSlot') : null);
+    try {
+      await CapCache.swr(`pred:${id}`, async () => {
+        const res = await fetch(`/api/athlete/predictions?${new URLSearchParams({ athleteId: id })}`);
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Erreur de chargement.');
+        return data;
+      }, (d) => { if (slot()) slot().innerHTML = predictionsHtml(d); });
+    } catch (e) {
+      if (slot() && !e.shownFromCache) slot().innerHTML = `<div class="card"><h3 class="card-title">Chronos prédits</h3><p class="caption">Indisponibles : ${escHtml(e.message)}</p></div>`;
+    }
+  }
+
+  function predictionsHtml(d) {
+    const races = d.predictions || [];
+    if (!races.length) return '<div class="card"><h3 class="card-title">Chronos prédits</h3><p class="caption">Règle ton allure seuil dans les paramètres pour les calculer.</p></div>';
+    const when = d.goal ? `pour le ${fmtDate(d.goal.date)} (${escHtml(d.goal.name)})` : "aujourd'hui";
+    const base = d.thresholdPace ? `ton allure seuil réglée (${paceOf(d.thresholdPace)}) et tes séances récentes` : 'tes séances récentes';
+    return `<div class="card"><h3 class="card-title">Chronos prédits</h3>
+      <div class="value-row">${races.map((r) => `<div><span>${r.label}</span><strong>${C.fmtHms(r.mid)}</strong><span>${C.fmtPace(r.paceMid)}/km</span></div>`).join('')}</div>
+      <p class="caption">Même calcul que dans Compétition, ${when} : d'après ${base}, à plat.</p></div>`;
   }
 
   /** Records, avec le choix de la période ; FC et explications repliées. */
@@ -517,7 +540,7 @@
       const best = d.vdot && r.label === d.vdot.from;
       return recordRow(r, r.label, C.fmtHms(r.timeS), `${C.fmtPace(r.paceS)}/km`, r.vdot ? `VDOT ${String(r.vdot).replace('.', ',')}${best ? ' · meilleur' : ''}` : '');
     }).join('');
-    return predictionsHtml(d.vdot) + estimatesHtml(runEstimates(d), 'run')
+    return '<div id="predSlot"><div class="card"><h3 class="card-title">Chronos prédits</h3><p class="caption">Calcul…</p></div></div>' + estimatesHtml(runEstimates(d), 'run')
       + recordsHtml(d.gap ? 'Records · VAP' : 'Records', rows, 'Aucun record de course à pied sur la période.', d.records, d.hr);
   }
 

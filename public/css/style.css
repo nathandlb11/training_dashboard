@@ -2604,3 +2604,22 @@ strong.race-countdown { font-size: 2.2rem; font-weight: 700; color: var(--accent
   #mapSheet .library-actions button { min-height: 34px; }
 }
 
+
+/* Changement du calendrier envoyé à Intervals.icu : message bref avec « Annuler » */
+.sync-toast { position: fixed; left: 50%; bottom: 24px; z-index: 45; display: flex; align-items: center; gap: 16px; max-width: min(92vw, 520px); padding: 12px 18px; border: 1px solid var(--border-strong); border-radius: 14px; background: var(--panel-3); color: var(--text); font-size: 0.9rem; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35); transform: translateX(-50%); }
+.sync-toast[hidden] { display: none; }
+.sync-toast span { min-width: 0; }
+.sync-toast button { flex-shrink: 0; padding: 6px 0; }
+@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
+  .sync-toast { width: calc(100vw - 24px); max-width: none; justify-content: space-between; bottom: calc(var(--tabbar) + 10px); }
+  .has-pending .sync-toast { bottom: calc(var(--tabbar) + 78px); }
+}
+
+/* Courses dans le calendrier */
+.session-chip.is-race { --sport: #ffc53d; border-color: color-mix(in srgb, #ffc53d 60%, transparent); background: color-mix(in srgb, #ffc53d 12%, transparent); cursor: pointer; }
+.session-chip.is-race:hover { background: color-mix(in srgb, #ffc53d 20%, transparent); }
+.session-chip.is-race .chip-name { font-weight: 700; }
+@media (max-width: 640px) {
+  .pending-banner { flex-wrap: wrap; }
+  .pending-banner #pendingCount { flex: 1 1 100%; }
+}
