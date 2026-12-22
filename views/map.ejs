@@ -4,7 +4,7 @@
   <%- include('partials/head', { pageTitle: 'Carte — CAP' }) %>
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css" />
 </head>
-<body>
+<body<% if (!apiKeyMissing && !locked) { %> class="map-body"<% } %>>
   <%- include('partials/nav') %>
 
   <main class="athlete-page map-page">
@@ -31,12 +31,13 @@
         </div>
       </div>
 
-      <div class="athlete-toolbar">
+      <div class="athlete-toolbar map-toolbar">
         <div class="athlete-inline" id="sportFilters">
           <label class="chip-check sport-ride"><input type="checkbox" value="ride" checked /><span>Vélo</span></label>
           <label class="chip-check sport-run"><input type="checkbox" value="run" checked /><span>Course</span></label>
           <label class="chip-check sport-trail"><input type="checkbox" value="trail" checked /><span>Trail</span></label>
         </div>
+        <div class="map-options" id="mapOptions">
         <select id="mapPeriod" aria-label="Période">
           <option value="all">Tout l'historique</option>
           <option value="30">30 derniers jours</option>
@@ -50,12 +51,24 @@
         <label class="switch" title="Retire les 300 premiers et 300 derniers mètres de chaque sortie">
           <input type="checkbox" id="mapPrivacy" checked /><span class="switch-track"></span><span>Masquer départs et arrivées</span>
         </label>
+        <button type="button" class="btn-ghost sheet-only" id="mapShowAll">Voir toutes les sorties</button>
+        <p class="caption sheet-only">Plus une trace est claire, plus tu y es passé. Touche-la pour voir les sorties.</p>
+        </div>
       </div>
 
       <div id="mapError" class="alert alert-error" style="display:none;"></div>
       <div class="map-frame">
         <div id="map"></div>
         <div class="map-progress" id="mapProgress"><span></span></div>
+        <div class="map-route-bar sheet-only" id="mapRouteBar">
+          <button type="button" class="map-round" id="mapBack" aria-label="Retour"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg></button>
+          <button type="button" class="map-pill" id="mapSlopes" aria-pressed="true">Pentes</button>
+        </div>
+        <div class="map-fabs sheet-only">
+          <button type="button" class="map-round" id="mapFilterBtn" aria-label="Période et options" aria-expanded="false" aria-controls="mapOptions"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M7 12h10M10 17h4"/></svg></button>
+          <button type="button" class="map-round" id="mapLayerBtn" aria-label="Plan ou satellite"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 2 8l10 5 10-5zM2 14l10 5 10-5"/></svg></button>
+          <button type="button" class="map-round" id="mapCenterBtn" aria-label="Recentrer"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="7"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/></svg></button>
+        </div>
       </div>
       <div class="map-legend">
         <span class="map-ramp sport-ride"><i></i>Vélo</span>
@@ -64,7 +77,24 @@
         <span class="caption">1 passage → nombreux passages. Clique sur une trace pour voir les sorties.</span>
       </div>
 
-      <section class="card route-section">
+      <!-- Téléphone : cette section devient le panneau du bas (map-sheet.js), une vue à la fois -->
+      <section class="card route-section" id="mapSheet" data-view="home">
+        <div class="sheet-head sheet-only" id="sheetHead">
+          <button type="button" class="sheet-grip" id="sheetGrip" aria-label="Agrandir ou réduire le panneau"></button>
+          <div class="sheet-title" data-in="home">
+            <div><h3>Parcours</h3><p class="caption" id="sheetStats"></p></div>
+            <button type="button" class="btn-ghost" id="sheetLibrary"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3h12v18l-6-4-6 4z"/></svg>Bibliothèque</button>
+          </div>
+          <div class="sheet-title" data-in="create"><h3>Créer un parcours</h3><button type="button" class="btn-ghost" data-close>Fermer</button></div>
+          <div class="sheet-title" data-in="library"><h3>Bibliothèque</h3><button type="button" class="btn-ghost" data-close>Fermer</button></div>
+          <div class="sheet-title" data-in="route"><div><h3 id="sheetRouteName"></h3><p class="caption" id="sheetRouteSub"></p></div></div>
+          <div class="sheet-title" data-in="pick"><p id="sheetPick" aria-live="polite"></p><button type="button" id="sheetPickEnd">Terminer</button></div>
+        </div>
+        <div class="sheet-home sheet-only" data-in="home">
+          <button type="button" id="sheetCreate"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Créer</button>
+          <button type="button" class="btn-ghost" id="sheetImport"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12M8 11l4 4 4-4M5 21h14"/></svg>Importer un GPX</button>
+          <button type="button" class="btn-ghost" id="sheetResume" style="display:none;"></button>
+        </div>
         <div class="card-head">
           <h3 class="card-title">Générateur de parcours</h3>
           <div class="segmented" id="routeSport" role="group" aria-label="Sport">
@@ -153,6 +183,8 @@
         <div id="routeMessage" style="display:none;" role="status"></div>
 
         <div id="routeResults" style="display:none;">
+          <div class="sheet-only sheet-stats" id="sheetTiles"></div>
+          <div class="sheet-only" id="sheetChoice" role="group" aria-label="Parcours proposés"></div>
           <div class="route-cards" id="routeCards"></div>
           <div id="routeWorkout" style="display:none;">
             <div class="route-workout-head">
@@ -170,6 +202,10 @@
             </div>
           </div>
           <div class="route-profile"><canvas id="routeProfile" role="img" aria-label="Profil d'altitude du parcours sélectionné"></canvas></div>
+          <div class="sheet-only sheet-actions" id="sheetActions">
+            <button type="button" id="sheetExport"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 15V3M8 7l4-4 4 4"/><path d="M6 11H5v10h14V11h-1"/></svg><span></span></button>
+            <button type="button" class="btn-ghost map-round" id="sheetSave"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3h12v18l-6-4-6 4z"/></svg></button>
+          </div>
           <div id="routeRelief"></div>
           <div id="routeIntervals"></div>
           <button type="button" class="btn-ghost btn-sm" id="routeClear">Effacer les parcours</button>
@@ -220,6 +256,7 @@
       <script defer src="/js/map.js?v=<%= assetV %>"></script>
       <script defer src="/js/route-generator.js?v=<%= assetV %>"></script>
       <script defer src="/js/route-library.js?v=<%= assetV %>"></script>
+      <script defer src="/js/map-sheet.js?v=<%= assetV %>"></script>
     <% } %>
   </main>
 </body>

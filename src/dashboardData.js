@@ -1753,19 +1753,19 @@ function computeWellnessTrend(rows) {
   if (hrvDown && rhrUp) {
     status = 'both';
     message =
-      "HRV en baisse et FC de repos en hausse par rapport à la tendance des dernières semaines — signe descriptif de fatigue accumulée, à replacer dans le contexte (charge récente, sommeil, stress).";
+      "VFC en baisse et FC de repos en hausse par rapport à la tendance des dernières semaines — signe descriptif de fatigue accumulée, à replacer dans le contexte (charge récente, sommeil, stress).";
   } else if (hrvDown) {
     status = 'hrvDown';
-    message = 'HRV en baisse par rapport à la tendance habituelle des dernières semaines.';
+    message = 'VFC en baisse par rapport à la tendance habituelle des dernières semaines.';
   } else if (rhrUp) {
     status = 'rhrUp';
     message = 'FC de repos en hausse par rapport à la tendance habituelle des dernières semaines.';
   } else if (wasAbnormal) {
     status = 'returning';
-    message = 'Retour vers la tendance habituelle (HRV / FC de repos) après un écart récent.';
+    message = 'Retour vers la tendance habituelle (VFC / FC de repos) après un écart récent.';
   } else {
     status = 'normal';
-    message = 'HRV et FC de repos dans la tendance habituelle.';
+    message = 'VFC et FC de repos dans la tendance habituelle.';
   }
 
   return { status, message, hrvDeltaPct, rhrDeltaPct };

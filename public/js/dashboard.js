@@ -1145,7 +1145,7 @@
     const datasets = [
       {
         type: 'line',
-        label: 'HRV',
+        label: 'VFC',
         data: c.dates.map((d, i) => ({ x: d, y: c.hrv[i] })),
         borderColor: 'rgba(74,144,217,0.5)',
         backgroundColor: 'rgba(74,144,217,0.5)',
@@ -1157,7 +1157,7 @@
       },
       {
         type: 'line',
-        label: 'HRV (moy. 7j)',
+        label: 'VFC (moy. 7j)',
         data: c.dates.map((d, i) => ({ x: d, y: c.hrvRoll7[i] })),
         borderColor: '#4a90d9',
         borderWidth: 3,
@@ -1198,7 +1198,7 @@
         plugins: { legend: { labels: { color: '#d4d4d8' } } },
         scales: {
           x: baseTimeScale(),
-          yHrv: { position: 'left', title: { display: true, text: 'HRV (ms)', color: '#8b8d98' }, ticks: { color: '#8b8d98' }, grid: { color: 'rgba(255,255,255,0.06)' }, afterFit(s) { s.width = 70; } },
+          yHrv: { position: 'left', title: { display: true, text: 'VFC (ms)', color: '#8b8d98' }, ticks: { color: '#8b8d98' }, grid: { color: 'rgba(255,255,255,0.06)' }, afterFit(s) { s.width = 70; } },
           yRhr: { position: 'right', title: { display: true, text: 'FC repos (bpm)', color: '#8b8d98' }, ticks: { color: '#8b8d98' }, grid: { drawOnChartArea: false }, afterFit(s) { s.width = 70; } },
         },
       },
@@ -1846,7 +1846,8 @@
       ${full ? renderKpis(data) : ''}
 
       <div class="grid-2 dash-charts">
-        ${full ? `<div class="card">
+        ${full ? `<h2 class="dash-section">Charge</h2>
+        <div class="card">
           <h3 class="card-title">ACWR — Acute:Chronic Workload Ratio</h3>
           <div class="chart-wrap"><canvas id="chart-acwr"></canvas></div>
           <p class="caption">${chronicLoadCaption(data.acwrChart)}</p>
@@ -1856,12 +1857,14 @@
           <div class="chart-wrap"><canvas id="chart-trimp"></canvas></div>
           ${data.meta.pastEnd ? '' : '<p class="caption chart-note">Barres claires : TRIMP planifié estimé.</p>'}
         </div>` : ''}
-        <div class="card">
-          <h3 class="card-title">HRV et FC de repos quotidiennes</h3>
+        <h2 class="dash-section">Récupération</h2>
+        <div class="card card-wide">
+          <h3 class="card-title">VFC et FC de repos quotidiennes</h3>
           <div class="chart-wrap" id="wellness-wrap"><canvas id="chart-wellness"></canvas></div>
-          <p class="alert alert-info" id="wellness-empty" style="display:none;">Aucune donnée HRV / FC de repos disponible sur la période sélectionnée (nécessite un capteur synchronisé sur Intervals.icu).</p>
+          <p class="alert alert-info" id="wellness-empty" style="display:none;">Aucune donnée VFC / FC de repos disponible sur la période sélectionnée (nécessite un capteur synchronisé sur Intervals.icu).</p>
           <p class="caption" id="wellness-caption"></p>
         </div>
+        <h2 class="dash-section">Volume</h2>
         <div class="card">
           <h3 class="card-title">CAP — Km, D+ et heures hebdomadaires</h3>
           <div class="checkbox-group" id="cap-toggles"></div>
@@ -1874,6 +1877,7 @@
           <div class="chart-wrap"><canvas id="chart-bike"></canvas></div>
           <p class="alert alert-info" id="bike-empty" style="display:none;">Aucune activité vélo sur la période sélectionnée.</p>
         </div>
+        <h2 class="dash-section">Intensité</h2>
         <div class="card">
           <h3 class="card-title">Temps hebdomadaire dans les zones FC</h3>
           <div class="checkbox-group" id="hrzone-filters"></div>
@@ -1891,7 +1895,7 @@
           <p class="alert alert-info" id="combined-empty" style="display:none;">Aucune donnée d'allure CAP ni de puissance vélo sur la période sélectionnée.</p>
           <p class="caption chart-note" id="combined-caption"></p>
         </div>
-        ${full ? `<div class="card">
+        ${full ? `<div class="card card-wide">
           <h3 class="card-title">Efficiency Factor hebdomadaire</h3>
           <div class="chart-wrap"><canvas id="chart-ef"></canvas></div>
         </div>` : ''}

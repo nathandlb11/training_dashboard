@@ -107,6 +107,15 @@
   let hoveredChip = null; // carte de séance survolée (raccourci ⌘C / Ctrl+C)
   let hoveredDate = null; // jour survolé (raccourci ⌘V / Ctrl+V)
 
+  // Téléphone : le calendrier s'ouvre sur la liste de la semaine ; la grille du mois reste au choix.
+  const phone = window.matchMedia('(max-width: 640px), (pointer: coarse) and (max-height: 500px)');
+  // Écran tactile : déplacement par appui long (wireTouchDrag) au lieu du glisser-déposer natif.
+  const touchScreen = window.matchMedia('(pointer: coarse)').matches;
+  let phoneView = 'week';
+  try { if (localStorage.getItem('planning.phoneView') === 'month') phoneView = 'month'; } catch (_) { /* ignore */ }
+  let currentWeek = getMondayIso(todayIso()); // semaine affichée dans la vue semaine
+  const weekView = () => phone.matches && phoneView === 'week';
+
   const monthKey = (y, m) => `${y}-${String(m).padStart(2, '0')}`;
 
   // Le boot ne couvre que today..+28 (fenêtre glissante côté serveur) : la partie AVANT aujourd'hui du
@@ -153,6 +162,14 @@
     todayBtn: $('todayBtn'),
     exportCsvBtn: $('exportCsvBtn'),
     monthLabel: $('monthLabel'),
+    phoneViewToggle: $('phoneViewToggle'),
+    editMoveDate: $('editMoveDate'),
+    editDelete: $('editDelete'),
+    editCopy: $('editCopy'),
+    recapActions: $('recapActions'),
+    recapMoveDate: $('recapMoveDate'),
+    recapDelete: $('recapDelete'),
+    recapCopy: $('recapCopy'),
     monthGrid: $('monthGrid'),
     cycleSummary: $('cycleSummary'),
     sendResult: $('sendResult'),
@@ -355,13 +372,13 @@
     const loading = calendarCache[mk] === null;
 
     return `<div class="mcal-day${inMonth ? '' : ' outside'}${isToday ? ' today' : ''}${isPast ? ' past' : ''}" data-date="${date}">
-      <div class="mcal-day-num${isToday ? ' today-badge' : ''}">${parseInt(date.slice(8), 10)}</div>
+      <div class="mcal-day-num${isToday ? ' today-badge' : ''}"><span class="mcal-dow">${DAYS_FR[(new Date(`${date}T00:00:00Z`).getUTCDay() + 6) % 7]}</span>${parseInt(date.slice(8), 10)}</div>
       <div class="mcal-sessions">
-        ${loading && inMonth ? '<div class="chip-loading">…</div>' : ''}
+        ${loading ? '<div class="chip-loading">…</div>' : ''}
         ${daySessions.map((s) => sessionChipHtml(s, 'real')).join('')}
         ${dayPending.map((s) => sessionChipHtml(s, 'pending')).join('')}
-        ${!isPast && inMonth && !readOnly ? `<button class="plan-add-session" data-date="${date}">+<span class="plan-add-label"> Séance</span></button>` : ''}
-        ${!isPast && inMonth && copiedSession ? `<button class="plan-paste-session" data-date="${date}" title="Coller « ${escHtml(copiedSession.name)} »">📋<span class="plan-add-label"> Coller</span></button>` : ''}
+        ${!isPast && !readOnly ? `<button class="plan-add-session" data-date="${date}">+<span class="plan-add-label"> Séance</span></button>` : ''}
+        ${!isPast && copiedSession ? `<button class="plan-paste-session" data-date="${date}" title="Coller « ${escHtml(copiedSession.name)} »">📋<span class="plan-add-label"> Coller</span></button>` : ''}
       </div>
     </div>`;
   }
@@ -381,19 +398,33 @@
   }
 
   function renderMonthCalendar() {
-    const mk = monthKey(currentYear, currentMonth);
-    if (calendarCache[mk] === undefined) fetchCalendarMonth(currentYear, currentMonth);
+    const byWeek = weekView();
+    const weeks = byWeek ? [currentWeek] : getMonthWeeks(currentYear, currentMonth);
+    // Tous les mois visibles, y compris les jours des mois voisins en début et fin de grille : sans
+    // eux, une séance du 1er janvier affichée sous décembre serait absente ou figée.
+    new Set([weeks[0], monthKey(currentYear, currentMonth), addDaysIso(weeks[weeks.length - 1], 6)].map((d) => d.slice(0, 7))).forEach((mk) => {
+      if (calendarCache[mk] === undefined) fetchCalendarMonth(...mk.split('-').map(Number));
+    });
     const todayStr = todayIso();
     const monthStr = String(currentMonth).padStart(2, '0');
 
-    el.monthLabel.textContent = fmtMonthFR(currentYear, currentMonth);
+    el.monthLabel.textContent = byWeek ? fmtWeekFR(currentWeek) : fmtMonthFR(currentYear, currentMonth);
+    el.monthGrid.classList.toggle('week-view', byWeek);
+    const unit = byWeek ? 'Semaine' : 'Mois';
+    el.prevMonth.setAttribute('aria-label', `${unit} précédent${byWeek ? 'e' : ''}`);
+    el.nextMonth.setAttribute('aria-label', `${unit} suivant${byWeek ? 'e' : ''}`);
+    if (el.phoneViewToggle) {
+      el.phoneViewToggle.querySelectorAll('button').forEach((b) => {
+        b.classList.toggle('active', b.dataset.view === phoneView);
+        b.setAttribute('aria-pressed', String(b.dataset.view === phoneView));
+      });
+    }
 
-    const weeks = getMonthWeeks(currentYear, currentMonth);
     let html = `<div class="mcal-header">${DAYS_FR.map((d) => `<div class="mcal-dayname">${d}</div>`).join('')}</div>`;
 
     for (const monIso of weeks) {
       const weekEnd = addDaysIso(monIso, 6);
-      const daysHtml = Array.from({ length: 7 }, (_, i) => dayCellHtml(addDaysIso(monIso, i), addDaysIso(monIso, i).slice(5, 7) === monthStr, todayStr)).join('');
+      const daysHtml = Array.from({ length: 7 }, (_, i) => dayCellHtml(addDaysIso(monIso, i), byWeek || addDaysIso(monIso, i).slice(5, 7) === monthStr, todayStr)).join('');
       if (weekEnd >= todayStr) {
         html += `<div class="mcal-week-block">${weekActionsHtml(monIso)}<div class="mcal-week">${daysHtml}</div></div>`;
       } else {
@@ -405,6 +436,45 @@
 
     el.monthGrid.innerHTML = html;
     if (zoneHistoryFrom && weeks[0] < zoneHistoryFrom) extendZoneHistory(weeks[0]);
+  }
+
+  /** « 21 – 27 déc. 2026 », « 28 déc. – 3 janv. 2027 ». */
+  function fmtWeekFR(week) {
+    const end = addDaysIso(week, 6);
+    const start = week.slice(0, 7) === end.slice(0, 7) ? String(Number(week.slice(8))) : fmtDateFR(week);
+    return `${start} – ${fmtDateFR(end)} ${end.slice(0, 4)}`;
+  }
+
+  /** Affiche la semaine `week` (vue semaine) ; le mois suit, pour la vue mois. */
+  function setWeek(week) {
+    currentWeek = week;
+    const thursday = addDaysIso(week, 3);
+    currentYear = Number(thursday.slice(0, 4));
+    currentMonth = Number(thursday.slice(5, 7));
+  }
+
+  /** Période suivante (1) ou précédente (-1) : une semaine ou un mois selon la vue. */
+  function shiftPeriod(dir) {
+    if (weekView()) {
+      setWeek(addDaysIso(currentWeek, 7 * dir));
+    } else {
+      currentMonth += dir;
+      if (currentMonth < 1) { currentMonth = 12; currentYear--; }
+      if (currentMonth > 12) { currentMonth = 1; currentYear++; }
+    }
+    renderMonthCalendar();
+  }
+
+  function setPhoneView(view) {
+    if (view === phoneView) return;
+    phoneView = view;
+    try { localStorage.setItem('planning.phoneView', view); } catch (_) { /* ignore */ }
+    if (view === 'week') {
+      // Semaine en cours si le mois affiché la contient, sinon la première du mois.
+      const weeks = getMonthWeeks(currentYear, currentMonth);
+      if (!weeks.includes(currentWeek)) currentWeek = weeks.includes(currentWeekIso()) ? currentWeekIso() : weeks[0];
+    }
+    renderMonthCalendar();
   }
 
   /** Charge l'historique de zones réalisées par sport des semaines plus anciennes affichées dans le calendrier. */
@@ -444,7 +514,7 @@
     if (mode === 'pending') {
       const load = Math.round(pendingLoad(s));
       const zoneBar = chipZoneBarHtml(zoneSportSupported(s.type) ? zonesFromText(s.type, s.description) : null);
-      return `<div class="session-chip pending" draggable="true" data-pending-id="${escHtml(s.id)}" title="${name} · Glisser pour déplacer · cliquer pour modifier">
+      return `<div class="session-chip pending" draggable="${!touchScreen}" data-movable="1" data-pending-id="${escHtml(s.id)}" title="${name} · Glisser pour déplacer · cliquer pour modifier">
         <span class="chip-icon">${icon}</span><span class="chip-name">${name}</span>
         ${s.qualityKind ? `<span class="chip-quality">${escHtml(s.qualityKind)}</span>` : ''}
         ${dur ? `<span class="chip-dur">${dur}</span>` : ''}
@@ -478,7 +548,7 @@
     const isPlannedAhead = s.status === 'upcoming' || s.status === 'today';
     const zoneBar = isPlannedAhead && !s.toDelete ? chipZoneBarHtml(plannedZonesForReal(s)) : '';
     const removeBtn = isExtra || readOnly ? '' : `<button class="chip-remove" title="${s.toDelete ? 'Annuler la suppression' : 'Supprimer'}">${s.toDelete ? '↺' : '✕'}</button>`;
-    return `<div class="${cls}" draggable="${draggable}" data-event-id="${escHtml(s.id)}" data-status="${s.status || ''}" title="${name}${statusLabel} · ${dragHint}${clickHint}${removeHint}">
+    return `<div class="${cls}" draggable="${draggable && !touchScreen}"${draggable ? ' data-movable="1"' : ''} data-event-id="${escHtml(s.id)}" data-status="${s.status || ''}" title="${name}${statusLabel} · ${dragHint}${clickHint}${removeHint}">
       <span class="chip-icon">${icon}</span><span class="chip-name">${name}</span>
       ${dur ? `<span class="chip-dur">${dur}</span>` : ''}
       ${load != null ? `<span class="chip-load">${load}</span>` : ''}
@@ -597,6 +667,143 @@
     });
   }
 
+  /**
+   * Écran tactile : appui long sur une séance, puis glisser vers un autre jour. La page défile toute
+   * seule près des bords ; maintenir le doigt sur « précédent » / « suivant » (barre affichée pendant le
+   * déplacement) change de semaine ou de mois sans lâcher la séance.
+   */
+  function wireTouchDrag(container) {
+    const HOLD_MS = 350;
+    const SLOP_PX = 10;
+    const EDGE_PX = 70;
+    const bar = document.createElement('div');
+    bar.className = 'drag-nav';
+    bar.innerHTML = '<span data-dir="-1"></span><span data-dir="1"></span>';
+    document.body.appendChild(bar);
+    let drag = null;
+
+    const point = (e) => { const t = e.touches[0] || e.changedTouches[0]; return { x: t.clientX, y: t.clientY }; };
+    const setOver = (cell) => {
+      if (drag.date === (cell ? cell.dataset.date : null) && (!cell || cell.classList.contains('drag-over'))) return;
+      container.querySelectorAll('.drag-over').forEach((c) => c.classList.remove('drag-over'));
+      if (cell) cell.classList.add('drag-over');
+      drag.date = cell ? cell.dataset.date : null;
+    };
+
+    function finish() {
+      if (!drag) return;
+      clearTimeout(drag.timer);
+      clearTimeout(drag.navTimer);
+      cancelAnimationFrame(drag.raf);
+      drag.chip.removeEventListener('touchmove', onMove);
+      drag.chip.removeEventListener('touchend', onEnd);
+      drag.chip.removeEventListener('touchcancel', finish);
+      if (drag.ghost) drag.ghost.remove();
+      drag.chip.classList.remove('dragging');
+      container.querySelectorAll('.drag-over').forEach((c) => c.classList.remove('drag-over'));
+      bar.querySelectorAll('.on').forEach((b) => b.classList.remove('on'));
+      bar.classList.remove('visible');
+      drag = null;
+    }
+
+    function hoverNav(btn) {
+      if (drag.nav === btn) return;
+      clearTimeout(drag.navTimer);
+      if (drag.nav) drag.nav.classList.remove('on');
+      drag.nav = btn;
+      if (!btn) return;
+      btn.classList.add('on');
+      const step = () => {
+        if (!drag || drag.nav !== btn) return;
+        shiftPeriod(Number(btn.dataset.dir));
+        drag.navTimer = setTimeout(step, 900);
+      };
+      drag.navTimer = setTimeout(step, 450);
+    }
+
+    // Boucle active seulement pendant un déplacement.
+    function tick() {
+      if (!drag || !drag.active) return;
+      const { x, y } = drag.pos;
+      const under = document.elementFromPoint(x, y);
+      const nav = under && under.closest('.drag-nav span');
+      hoverNav(nav || null);
+      setOver(under && !nav ? under.closest('.mcal-day') : null);
+      if (!nav) {
+        const top = bar.getBoundingClientRect().bottom;
+        if (y < top + EDGE_PX) window.scrollBy(0, -8);
+        else if (y > window.innerHeight - EDGE_PX - 50) window.scrollBy(0, 8);
+      }
+      drag.raf = requestAnimationFrame(tick);
+    }
+
+    function begin() {
+      if (!drag) return;
+      const box = drag.chip.getBoundingClientRect();
+      drag.active = true;
+      drag.ghost = drag.chip.cloneNode(true);
+      drag.ghost.classList.add('drag-ghost');
+      drag.ghost.style.width = `${box.width}px`;
+      drag.offset = { x: drag.pos.x - box.left, y: drag.pos.y - box.top };
+      const layer = document.createElement('div');
+      layer.className = `drag-layer${container.classList.contains('week-view') ? ' week-view' : ''}`;
+      const inner = document.createElement('div');
+      inner.className = 'mcal-sessions';
+      inner.appendChild(drag.ghost);
+      layer.appendChild(inner);
+      document.body.appendChild(layer);
+      drag.ghost = layer;
+      placeGhost();
+      drag.chip.classList.add('dragging');
+      const [prev, next] = bar.children;
+      prev.textContent = weekView() ? '‹ Semaine précédente' : '‹ Mois précédent';
+      next.textContent = weekView() ? 'Semaine suivante ›' : 'Mois suivant ›';
+      bar.style.top = `${document.querySelector('.topbar').getBoundingClientRect().bottom}px`;
+      bar.classList.add('visible');
+      tick();
+    }
+
+    function placeGhost() {
+      drag.ghost.style.transform = `translate(${drag.pos.x - drag.offset.x}px, ${drag.pos.y - drag.offset.y}px)`;
+    }
+
+    function onMove(e) {
+      if (!drag) return;
+      const p = point(e);
+      if (!drag.active) {
+        // Mouvement avant la fin de l'appui long : c'est un défilement.
+        if (e.touches.length > 1 || Math.hypot(p.x - drag.pos.x, p.y - drag.pos.y) > SLOP_PX) finish();
+        return;
+      }
+      e.preventDefault();
+      drag.pos = p;
+      placeGhost();
+    }
+
+    function onEnd(e) {
+      if (!drag) return;
+      const { active, date, key } = drag;
+      if (active) e.preventDefault(); // pas de clic : la fenêtre de la séance ne doit pas s'ouvrir
+      finish();
+      if (!active || !date) return;
+      if (key.pending) movePendingSession(key.pending, date);
+      else moveRealSession(key.real, date);
+    }
+
+    container.addEventListener('touchstart', (e) => {
+      if (drag) finish();
+      const chip = e.target.closest('.session-chip[data-movable="1"]');
+      if (!chip || e.touches.length > 1 || e.target.closest('button')) return;
+      drag = { chip, pos: point(e), date: null, active: false, key: { pending: chip.dataset.pendingId, real: chip.dataset.eventId } };
+      drag.timer = setTimeout(begin, HOLD_MS);
+      // Écoutés sur la carte elle-même : elle continue de recevoir le geste si la grille est redessinée.
+      chip.addEventListener('touchmove', onMove, { passive: false });
+      chip.addEventListener('touchend', onEnd);
+      chip.addEventListener('touchcancel', finish);
+    }, { passive: true });
+    container.addEventListener('contextmenu', (e) => { if (e.target.closest('.session-chip')) e.preventDefault(); });
+  }
+
   function addPendingSession(date, session) {
     if (!date || !session) return;
     const id = `pending-${Date.now()}-${Math.random().toString(36).slice(2)}`;
@@ -656,7 +863,7 @@
     if (!el.clipboardBar) return;
     el.clipboardBar.style.display = copiedSession ? 'flex' : 'none';
     if (copiedSession) {
-      el.clipboardLabel.textContent = `${sportIcon(copiedSession.type)} « ${copiedSession.name} » copiée — 📋 Coller sur un jour (ou ⌘V au survol) · Échap pour vider`;
+      el.clipboardLabel.textContent = `${sportIcon(copiedSession.type)} « ${copiedSession.name} » copiée — 📋 Coller sur un jour${touchScreen ? '' : ' (ou ⌘V au survol) · Échap pour vider'}`;
     }
   }
 
@@ -846,6 +1053,8 @@
     editingType = p.type;
     if (el.editZoneBlock) el.editZoneBlock.innerHTML = '';
     fillEditForm(p);
+    el.editMoveDate.value = p.date;
+    if (el.editDelete) el.editDelete.textContent = 'Supprimer';
 
     el.editModal.style.display = 'flex';
   }
@@ -868,7 +1077,8 @@
     editingType = (staged && staged.type) || base.type;
     if (el.editZoneBlock) el.editZoneBlock.innerHTML = '';
     fillEditForm(staged || base);
-    if (readOnly) $('editMoveDate').value = (staged || base).date;
+    el.editMoveDate.value = (staged || base).date;
+    if (el.editDelete) el.editDelete.textContent = pendingDeletes.has(editingRealId) ? 'Annuler la suppression' : 'Supprimer';
 
     el.editModal.style.display = 'flex';
   }
@@ -882,7 +1092,7 @@
   function saveEditModal() {
     if (readOnly) {
       const id = editingRealId;
-      const date = $('editMoveDate').value;
+      const date = el.editMoveDate.value;
       closeEditModal();
       if (id && date) moveRealSession(id, date);
       return;
@@ -897,6 +1107,7 @@
       if (!p) return closeEditModal();
       const fallbackMin = Math.round((p.moving_time || 0) / 60) || 45;
       Object.assign(p, {
+        date: el.editMoveDate.value || p.date,
         name,
         rpe,
         description,
@@ -913,7 +1124,7 @@
         rpe,
         description,
         moving_time: Math.round((parsedMin > 0 ? parsedMin : fallbackMin) * 60),
-        date: previous.date,
+        date: el.editMoveDate.value || previous.date,
         type: previous.type,
       };
     }
@@ -928,6 +1139,7 @@
 
   // ── Fenêtre d'une séance passée (réalisée, manquée ou hors plan) : métriques de base, puis
   // analyse avancée (temps par zone prévu / réalisé + détail par intervalle) chargée dans la foulée. ──
+  let recapId = null;
   let recapGen = 0; // une analyse encore en chargement est ignorée si une autre séance a été ouverte
 
   function metricTile(label, value, sub) {
@@ -991,6 +1203,15 @@
     if (activityId && analysisSport) html += `<div id="recapAnalysis"><p class="caption">Chargement de l'analyse…</p></div>`;
 
     el.recapBody.innerHTML = html;
+    // Téléphone : déplacer, copier et supprimer se font ici (pas de petits boutons sur les cartes).
+    recapId = String(s.id);
+    if (el.recapActions) {
+      const edit = pendingEdits[recapId];
+      el.recapActions.style.display = isExtra ? 'none' : '';
+      el.recapMoveDate.value = edit ? edit.date : s.date;
+      el.recapMoveDate.disabled = pendingDeletes.has(recapId);
+      if (el.recapDelete) el.recapDelete.textContent = pendingDeletes.has(recapId) ? 'Annuler la suppression' : 'Supprimer';
+    }
     el.recapModal.style.display = 'flex';
     const gen = ++recapGen;
     if (hasNotes) loadRecapNotes(s.activityId, gen);
@@ -1343,9 +1564,11 @@
     const { adds, edits, deletes } = stagedCounts();
     if (adds + edits + deletes === 0) {
       el.pendingBanner.style.display = 'none';
+      document.body.classList.remove('has-pending');
       return;
     }
     el.pendingBanner.style.display = 'flex';
+    document.body.classList.add('has-pending');
     const parts = [];
     if (adds) parts.push(`${adds} à ajouter`);
     if (edits) parts.push(`${edits} à ${readOnly ? 'déplacer' : 'modifier'}`);
@@ -1398,6 +1621,11 @@
     el.sendResult.innerHTML = '<div class="alert alert-info">Envoi en cours…</div>';
 
     const touchedMonths = new Set();
+    // Mois d'origine d'une séance déplacée ou supprimée : à relire aussi, sinon elle y reste affichée.
+    const touchOriginal = (id) => {
+      const original = findRealSessionById(id);
+      if (original && original.date) touchedMonths.add(original.date.slice(0, 7));
+    };
     let okCount = 0;
     const errors = [];
 
@@ -1450,6 +1678,7 @@
         if (!res.ok) throw new Error(body.error || `Échec de la modification de la séance #${id}.`);
         okCount++;
         touchedMonths.add(data.date.slice(0, 7));
+        touchOriginal(id);
         delete pendingEdits[id];
       } catch (e) {
         errors.push(e.message);
@@ -1466,6 +1695,7 @@
         const body = await res.json();
         if (!res.ok) throw new Error(body.error || `Échec de la suppression de la séance #${id}.`);
         okCount++;
+        touchOriginal(id);
         pendingDeletes.delete(id);
       } catch (e) {
         errors.push(e.message);
@@ -1643,8 +1873,7 @@
   }
 
   // Graphiques absents du compte athlète, et masqués sur téléphone (même règle que dans style.css).
-  const phone = window.matchMedia('(max-width: 640px), (pointer: coarse) and (max-height: 500px)');
-  phone.addEventListener('change', () => renderLoadChart());
+  phone.addEventListener('change', () => { renderMonthCalendar(); renderLoadChart(); });
 
   async function renderLoadChart() {
     if (chartHidden || readOnly || phone.matches) {
@@ -2095,6 +2324,7 @@
     const weekDate = new Date(week + 'T00:00:00Z');
     currentYear = weekDate.getUTCFullYear();
     currentMonth = weekDate.getUTCMonth() + 1;
+    currentWeek = week;
     renderMonthCalendar();
     fetchCalendarMonth(currentYear, currentMonth);
     requestAnimationFrame(() => {
@@ -2150,15 +2380,16 @@
   el.confirmSendModal.addEventListener('click', (e) => { if (e.target === el.confirmSendModal) closeConfirmSendModal(); });
   el.confirmSendOk.addEventListener('click', confirmSend);
 
-  el.prevMonth.addEventListener('click', () => {
-    currentMonth--; if (currentMonth < 1) { currentMonth = 12; currentYear--; }
-    renderMonthCalendar(); fetchCalendarMonth(currentYear, currentMonth);
-  });
-  el.nextMonth.addEventListener('click', () => {
-    currentMonth++; if (currentMonth > 12) { currentMonth = 1; currentYear++; }
-    renderMonthCalendar(); fetchCalendarMonth(currentYear, currentMonth);
-  });
+  el.prevMonth.addEventListener('click', () => shiftPeriod(-1));
+  el.nextMonth.addEventListener('click', () => shiftPeriod(1));
+  if (el.phoneViewToggle) {
+    el.phoneViewToggle.addEventListener('click', (e) => {
+      const btn = e.target.closest('button[data-view]');
+      if (btn) setPhoneView(btn.dataset.view);
+    });
+  }
   el.todayBtn.addEventListener('click', () => {
+    currentWeek = currentWeekIso();
     const d = new Date(); currentYear = d.getFullYear(); currentMonth = d.getMonth() + 1;
     renderMonthCalendar(); fetchCalendarMonth(currentYear, currentMonth);
   });
@@ -2215,6 +2446,26 @@
   el.editDescription.addEventListener('input', updateEditComputedInfo);
   el.editRpe.addEventListener('input', updateEditComputedInfo);
 
+  // Fenêtre d'une séance, sur téléphone : supprimer, copier, déplacer.
+  const chipRef = () => ({ dataset: editingPendingId ? { pendingId: editingPendingId } : { eventId: editingRealId } });
+  if (el.editDelete) {
+    el.editDelete.addEventListener('click', () => {
+      if (editingPendingId) pendingSessions = pendingSessions.filter((p) => p.id !== editingPendingId);
+      const realId = editingRealId;
+      closeEditModal();
+      if (realId) toggleRealDelete(realId);
+      else refreshAll();
+    });
+    el.editCopy.addEventListener('click', () => { copySessionFromChip(chipRef()); closeEditModal(); });
+  }
+  if (el.recapDelete) {
+    el.recapDelete.addEventListener('click', () => { closeRecapModal(); toggleRealDelete(recapId); });
+    el.recapCopy.addEventListener('click', () => { closeRecapModal(); copySessionFromChip({ dataset: { eventId: recapId } }); });
+  }
+  if (el.recapMoveDate) {
+    el.recapMoveDate.addEventListener('change', () => { if (el.recapMoveDate.value) moveRealSession(recapId, el.recapMoveDate.value); });
+  }
+
   if (el.recapClose) el.recapClose.addEventListener('click', closeRecapModal);
   if (el.recapModal) el.recapModal.addEventListener('click', (e) => { if (e.target === el.recapModal) closeRecapModal(); });
 
@@ -2226,13 +2477,14 @@
     });
   }
 
-  wireDragAndDrop(el.monthGrid, '.mcal-day:not(.outside)');
+  wireDragAndDrop(el.monthGrid, '.mcal-day');
+  if (touchScreen) wireTouchDrag(el.monthGrid);
 
   // Copier / coller au clavier : ⌘C / Ctrl+C sur la carte survolée, ⌘V / Ctrl+V sur le jour survolé,
   // Échap pour vider. Ignoré pendant une saisie, une sélection de texte ou avec une fenêtre ouverte.
   el.monthGrid.addEventListener('mouseover', (e) => {
     hoveredChip = e.target.closest('.session-chip');
-    const day = e.target.closest('.mcal-day:not(.outside)');
+    const day = e.target.closest('.mcal-day');
     hoveredDate = day ? day.dataset.date : null;
   });
   el.monthGrid.addEventListener('mouseleave', () => { hoveredChip = null; hoveredDate = null; });

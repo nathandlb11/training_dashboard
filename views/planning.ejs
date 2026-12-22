@@ -20,7 +20,7 @@
             <span id="pendingCount"></span>
             <div style="display:flex;gap:8px;align-items:center;">
               <button class="btn-ghost" id="clearPendingBtn">Tout annuler</button>
-              <button id="sendPendingBtn">Envoyer à Intervals.icu</button>
+              <button id="sendPendingBtn">Envoyer<span class="send-target"> à Intervals.icu</span></button>
             </div>
           </div>
 
@@ -52,6 +52,10 @@
             <button class="icon-btn" id="nextMonth">›</button>
             <button class="btn-ghost" id="todayBtn" style="margin-left:8px;font-size:0.82rem;">Aujourd'hui</button>
             <% if (!readOnly) { %><button class="btn-plan" id="planModeBtn" aria-pressed="false" style="margin-left:auto;">Planifier</button><% } %>
+            <div class="segmented phone-view" id="phoneViewToggle" role="group" aria-label="Affichage du calendrier">
+              <button type="button" data-view="week">Semaine</button>
+              <button type="button" data-view="month">Mois</button>
+            </div>
             <button class="btn-ghost" id="exportCsvBtn" style="<%= readOnly ? 'margin-left:auto;' : '' %>font-size:0.82rem;"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>Exporter CSV</button>
           </div>
           <div id="monthGrid"></div>
@@ -85,9 +89,7 @@
   <div id="editModal" class="modal-overlay">
     <div class="modal-dialog">
       <p class="modal-title"><%= readOnly ? 'Séance planifiée' : 'Modifier la séance' %></p>
-      <% if (readOnly) { %>
-        <div class="field"><label for="editMoveDate">Déplacer au</label><input type="date" id="editMoveDate" style="width:100%" /></div>
-      <% } %>
+      <div class="field"><label for="editMoveDate"><%= readOnly ? 'Déplacer au' : 'Date' %></label><input type="date" id="editMoveDate" style="width:100%" /></div>
       <div class="field"><label>Titre</label><input type="text" id="editName" style="width:100%" /></div>
       <div class="field"><label>RPE (1–10)</label><input type="number" id="editRpe" min="1" max="10" style="width:100%" /></div>
       <div class="field">
@@ -103,6 +105,10 @@
       <div id="editZoneBlock"></div>
       <p id="editComputedInfo" class="caption" style="margin:4px 0 6px;font-weight:600;"></p>
       <div class="modal-actions">
+        <% if (!readOnly) { %>
+          <button class="btn-ghost phone-only btn-danger" id="editDelete">Supprimer</button>
+          <button class="btn-ghost phone-only" id="editCopy">Copier</button>
+        <% } %>
         <button class="btn-ghost" id="editCancel">Annuler</button>
         <button id="editSave"><%= readOnly ? 'Déplacer' : 'Enregistrer' %></button>
       </div>
@@ -127,7 +133,15 @@
     <div class="modal-dialog" style="width:min(92vw, 820px);">
       <p class="modal-title" id="recapTitle"></p>
       <div id="recapBody" style="max-height:72vh;overflow:auto;"></div>
+      <div class="phone-only recap-actions" id="recapActions">
+        <label for="recapMoveDate">Déplacer au</label>
+        <input type="date" id="recapMoveDate" />
+      </div>
       <div class="modal-actions">
+        <% if (!readOnly) { %>
+          <span class="phone-only recap-edit"><button class="btn-ghost btn-danger" id="recapDelete">Supprimer</button>
+          <button class="btn-ghost" id="recapCopy">Copier</button></span>
+        <% } %>
         <button class="btn-ghost" id="recapClose">Fermer</button>
       </div>
     </div>

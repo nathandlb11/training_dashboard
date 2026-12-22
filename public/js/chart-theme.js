@@ -75,6 +75,14 @@
     usePointStyle: true,
     titleFont: { weight: '700', family: DISPLAY_FONT, size: 14 },
   });
+  // Axes de dates en français (l'adaptateur date-fns n'embarque que l'anglais) : « 28 juin »,
+  // avec l'année sur la première graduation de chaque nouvelle année.
+  const dayFmt = new Intl.DateTimeFormat('fr-FR', { day: 'numeric', month: 'short' });
+  const yearOf = (t) => new Date(t.value).getFullYear();
+  d.scales.time.ticks.callback = (value, i, ticks) => {
+    const newYear = i > 0 && ticks[i - 1] && yearOf(ticks[i]) !== yearOf(ticks[i - 1]);
+    return dayFmt.format(new Date(value)) + (newYear ? ` ${yearOf(ticks[i])}` : '');
+  };
   d.elements.bar.borderRadius = 3;
   d.elements.line.borderWidth = 2;
 
@@ -125,7 +133,9 @@
       }
     });
     // Marges internes réduites : le graphique occupe toute la largeur de la carte.
-    options.layout = Object.assign({}, options.layout, { padding: 0 });
+    // La marge du haut reste quand un graphique la demande (numéros écrits au-dessus du tracé).
+    const top = (options.layout && options.layout.padding && options.layout.padding.top) || 0;
+    options.layout = Object.assign({}, options.layout, { padding: { top } });
   }
 
   function applyDefaults(map) {

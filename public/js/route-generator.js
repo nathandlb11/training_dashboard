@@ -22,6 +22,7 @@
   // Pentes : montées en rouge, descentes en bleu, plat en gris ; plus c'est raide, plus c'est foncé.
   const SLOPE_COLORS = { '-3': '#1f4fb0', '-2': '#3d86e0', '-1': '#8dbcf2', 0: '#8b8b94', 1: '#f5a27a', 2: '#e4572e', 3: '#a3202a' };
   const MAX_VIAS = 8;
+  const SPORT_LABEL = { ride: 'Vélo', run: 'Course', trail: 'Trail' };
   const nf = (v, d = 0) => v.toLocaleString('fr-FR', { maximumFractionDigits: d, minimumFractionDigits: d });
   const escHtml = (t) => String(t ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const fmtPace = (speed) => {
@@ -55,6 +56,9 @@
   let routeLayer = null;
   let hoverMarker = null;
   let chart = null;
+
+  /** Prévient le panneau du téléphone (map-sheet.js). */
+  const emit = (type, detail) => document.dispatchEvent(new CustomEvent(type, { detail }));
 
   const isFoot = () => sport !== 'ride';
   const sessionOf = () => sessions.find((x) => x.id === $('routeSession').value) || null;
@@ -225,6 +229,7 @@
     if (kind === 'start') $('routeStartLabel').textContent = 'Clique sur la carte pour placer le départ…';
     else if (!start) $('routeStartLabel').textContent = 'Aucun départ choisi';
     renderVias();
+    emit('cap:picking', { kind });
   }
   function togglePicking(kind) {
     setPicking(picking === kind ? null : kind);
@@ -671,6 +676,49 @@
   /** Zone dont l'allure à plat contient `speed`. */
   const zoneOf = (speed) => athlete.foot.zones.find((z) => z.max == null || speed <= z.max).name;
 
+  // Téléphone / tablette : feuille de partage du système, pour envoyer le GPX vers une appli installée.
+  const canShareGpx = (() => {
+    try {
+      return window.matchMedia('(pointer: coarse)').matches && Boolean(navigator.canShare)
+        && navigator.canShare({ files: [new File(['<gpx/>'], 'parcours.gpx', { type: 'application/gpx+xml' })] });
+    } catch (_) {
+      return false;
+    }
+  })();
+
+  /** Charge estimée d'un parcours libre : intensité relative au seuil (à vélo, la puissance normalisée dépasse la moyenne d'environ 10 %). */
+  function loadOf(r) {
+    const foot = r.request.sport !== 'ride';
+    const ref = foot ? athlete.foot.hasThreshold && athlete.foot.threshold : athlete.bike.ftp;
+    if (!ref || !r.duration || !r.effort) return null;
+    const intensity = (r.effort * (foot ? 1 : 1.1)) / ref;
+    return (r.duration / 3600) * intensity * intensity * 100;
+  }
+
+  /** L'essentiel d'un parcours, pour le panneau du téléphone. */
+  function summaryOf(r) {
+    const { session } = r.request;
+    const foot = r.request.sport !== 'ride';
+    const duration = r.plan ? planDuration(r.plan) : r.duration;
+    const load = session ? null : loadOf(r);
+    return {
+      title: r.title,
+      sub: [
+        SPORT_LABEL[r.request.sport],
+        session && session.name,
+        foot && duration && `allure moyenne ${fmtPace(r.dist / duration)}`,
+        !foot && !session && r.effort && `${Math.round(r.effort)} W`,
+        load && `charge ${nf(load)}`,
+      ].filter(Boolean).join(' · '),
+      dist: `${nf(r.dist / 1000, 1)} km`,
+      ascent: hasElevation(r) ? `${nf(r.ascent)} m` : 'Inconnu',
+      duration: duration ? Format.fmtTime(duration) : '–',
+      saved: Boolean(r.libraryId),
+      slopes: hasElevation(r),
+      view: viewOf(r),
+    };
+  }
+
   function cardHtml(r, i) {
     const q = r.request;
     const foot = q.sport !== 'ride';
@@ -686,12 +734,8 @@
     if (free && r.effort) {
       if (foot) rows.push(stat(solved ? 'Intensité nécessaire' : 'Zone', `${zoneOf(r.effort)} (${fmtPace(r.effort)} à plat)`));
       else rows.push(stat(solved ? 'Puissance nécessaire' : 'Puissance moyenne', `${Math.round(r.effort)} W`));
-      // Charge : intensité relative au seuil ; à vélo, la puissance normalisée dépasse la moyenne d'environ 10 %.
-      const ref = foot ? athlete.foot.hasThreshold && athlete.foot.threshold : athlete.bike.ftp;
-      if (ref && r.duration) {
-        const intensity = (r.effort * (foot ? 1 : 1.1)) / ref;
-        rows.push(stat('Charge estimée', nf((r.duration / 3600) * intensity * intensity * 100)));
-      }
+      const load = loadOf(r);
+      if (load) rows.push(stat('Charge estimée', nf(load)));
     }
     if (r.plan && terrain) {
       const ok = r.plan.intervals.filter((x) => x.complete && x.quality >= 0.6).length;
@@ -709,7 +753,8 @@
       <button type="button" class="route-card-title" aria-pressed="${i === selected}">${escHtml(r.title)}</button>
       <dl>${rows.join('')}</dl>
       <div class="route-card-actions">
-        <button type="button" class="btn-sm route-download">Télécharger le GPX</button>
+        ${canShareGpx ? '<button type="button" class="btn-sm route-share">Partager le GPX</button>' : ''}
+        <button type="button" class="${canShareGpx ? 'btn-ghost ' : ''}btn-sm route-download">Télécharger${canShareGpx ? '' : ' le GPX'}</button>
         <button type="button" class="btn-ghost btn-sm route-save"${r.libraryId ? ' disabled' : ''}>${r.libraryId ? 'Enregistré' : 'Enregistrer'}</button>
       </div>
     </article>`;
@@ -879,7 +924,7 @@
     const main = routes[selected];
     const view = viewOf(main);
     const plan = view === 'plain' ? main.plan : null;
-    const line = L.polyline(latlngs(main), { color: '#fff', weight: 8, opacity: 0.9, interactive: false }).addTo(routeLayer);
+    L.polyline(latlngs(main), { color: '#fff', weight: 8, opacity: 0.9, interactive: false }).addTo(routeLayer);
     if (view === 'slope') drawSlopes(main);
     else L.polyline(latlngs(main), { color: plan ? EASY_COLOR : ROUTE_COLOR, weight: 5, interactive: false }).addTo(routeLayer);
     if (plan) {
@@ -897,7 +942,14 @@
           .addTo(routeLayer);
       }
     }
-    if (fit) map.fitBounds(line.getBounds(), { padding: [30, 30] });
+    if (fit) fitRoute();
+  }
+  function fitRoute() {
+    const r = routes[selected];
+    if (r) map.fitBounds(r.coords.map((c) => [c[1], c[0]]), {
+      paddingTopLeft: [30, window.matchMedia('(max-width: 640px)').matches ? 66 : 30], // téléphone : boutons posés sur la carte
+      paddingBottomRight: [30, 30],
+    });
   }
 
   /** Profil d'altitude, rééchantillonné (~800 points) ; le survol place un repère sur la carte. */
@@ -1020,15 +1072,17 @@
     highlightSlope(null);
     renderWorkout();
     renderRelief();
-    if (!routes.length) return;
-    drawRoutes(fit);
-    drawProfile();
+    if (routes.length) {
+      drawRoutes(fit);
+      drawProfile();
+    }
+    emit('cap:routes', { count: routes.length, open: fit && routes.length > 0 });
   }
 
   function defaultName(r) {
     if (r.external || r.origin) return r.title;
     const { session } = r.request;
-    const label = { ride: 'Vélo', run: 'Course', trail: 'Trail' }[r.request.sport];
+    const label = SPORT_LABEL[r.request.sport];
     return `${session ? `${session.name} - ` : ''}${label} ${nf(r.dist / 1000, 1)} km ${Math.round(r.ascent)} m D+`;
   }
   $('routeCards').addEventListener('click', (e) => {
@@ -1036,11 +1090,16 @@
     if (!card) return;
     const i = Number(card.dataset.i);
     if (e.target.closest('.route-save')) return window.RouteTool.onSave(routes[i], defaultName(routes[i]));
-    if (!e.target.closest('.route-download')) {
+    const sharing = Boolean(e.target.closest('.route-share'));
+    if (!sharing && !e.target.closest('.route-download')) {
       if (i !== selected) select(i);
       return;
     }
-    const r = routes[i];
+    exportGpx(routes[i], sharing);
+  });
+
+  /** Envoie le GPX vers une appli (feuille de partage) ou le télécharge. */
+  function exportGpx(r, sharing) {
     const name = defaultName(r);
     const marks = r.plan
       ? r.plan.intervals.flatMap((x) => [
@@ -1048,13 +1107,24 @@
         { at: x.end, name: `Int ${x.no} fin` },
       ])
       : [];
-    const url = URL.createObjectURL(new Blob([R.toGpx(name, r.coords, { type: r.request.sport === 'ride' ? 'cycling' : 'running', marks })], { type: 'application/gpx+xml' }));
+    const gpx = R.toGpx(name, r.coords, { type: r.request.sport === 'ride' ? 'cycling' : 'running', marks });
+    const fileName = `${r.request.sport === 'ride' ? 'velo' : r.request.sport === 'run' ? 'course' : 'trail'}-${Math.round(r.dist / 1000)}km-${Math.round(r.ascent)}m.gpx`;
+    const file = new File([gpx], fileName, { type: 'application/gpx+xml' });
+    if (sharing) {
+      // Fichier seul (sans titre ni texte) : certaines applis n'acceptent que ça.
+      navigator.share({ files: [file] }).catch((err) => {
+        if (err && err.name === 'AbortError') return; // feuille refermée sans choisir
+        window.RouteTool.message('Le partage a échoué. Utilise « Télécharger », puis partage le fichier depuis l’appli Fichiers.', 'error');
+      });
+      return;
+    }
+    const url = URL.createObjectURL(file);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `${r.request.sport === 'ride' ? 'velo' : r.request.sport === 'run' ? 'course' : 'trail'}-${Math.round(r.dist / 1000)}km-${Math.round(r.ascent)}m.gpx`;
+    a.download = fileName;
     a.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
-  });
+  }
 
   function clearRoutes() {
     routes = [];
@@ -1118,6 +1188,19 @@
     sport: () => sport,
     message: showMessage,
     onSave: () => {},
+    // Panneau du téléphone (map-sheet.js)
+    canShare: canShareGpx,
+    routes: () => routes.map(summaryOf),
+    selected: () => selected,
+    select: (i) => select(i),
+    exportSelected: () => exportGpx(routes[selected], canShareGpx),
+    saveSelected: () => window.RouteTool.onSave(routes[selected], defaultName(routes[selected])),
+    setView(v) {
+      viewChoice = v;
+      select(selected, false);
+    },
+    fit: fitRoute,
+    stopPicking: () => setPicking(null),
     nf,
     escHtml,
   };

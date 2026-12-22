@@ -103,8 +103,8 @@
   // Sur l'imagerie satellite (sombre), les couleurs du thème sombre ressortent mieux, quel que soit le thème.
   const isLight = () => document.documentElement.getAttribute('data-theme') === 'light' && basemap === 'plan';
   const RAMPS = {
-    dark: { ride: ['#d95926', '#ffe3d3'], run: ['#3987e5', '#dcebff'], trail: ['#199e70', '#cffbe8'] },
-    light: { ride: ['#eb6834', '#6b1f00'], run: ['#2a78d6', '#08264d'], trail: ['#1baf7a', '#003d28'] },
+    dark: { ride: ['#7c6cff', '#e6e2ff'], run: ['#ff8a3d', '#ffe6d5'], trail: ['#199e70', '#cffbe8'] },
+    light: { ride: ['#6a58f0', '#1f1466'], run: ['#e0661a', '#6b2a00'], trail: ['#1baf7a', '#003d28'] },
   };
   const rgb = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
   const luts = {};
@@ -321,6 +321,7 @@
     if (loading) parts.push(`chargement des traces ${done} / ${activities.length}`);
     else if (failedCount) parts.push(`${failedCount} trace${failedCount > 1 ? 's' : ''} non chargée${failedCount > 1 ? 's' : ''} (recharge la page pour réessayer)`);
     $('mapStats').textContent = parts.join(' · ');
+    $('sheetStats').textContent = loading || failedCount ? parts.join(' · ') : `${parts.join(' · ')} affichés`;
     $('mapProgress').style.display = loading ? '' : 'none';
     $('mapProgress').firstElementChild.style.width = `${activities.length ? (done / activities.length) * 100 : 0}%`;
   }
