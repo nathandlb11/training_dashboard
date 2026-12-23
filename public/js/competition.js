@@ -454,6 +454,14 @@
   $('trailPredictBtn').addEventListener('click', predict);
   $('trailBack').addEventListener('click', () => history.back());
 
+  // Autre athlète (barre de navigation, qui met l'URL et le cookie à jour) : page rendue à nouveau pour lui.
+  if ($('athleteSelect')) {
+    $('athleteSelect').addEventListener('change', () => {
+      document.documentElement.classList.add('nav-loading');
+      window.location.reload();
+    });
+  }
+
   setupAddRace();
   loadGoal();
 })();
