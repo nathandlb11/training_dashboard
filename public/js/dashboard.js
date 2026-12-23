@@ -1149,7 +1149,9 @@
   ];
   const CMP_DEFAULT_METRICS = ['km', 'dplus', 'hours', 'hrZones'];
   const SPORT_COLORS = { 'Run / Trail': '#FF6B35', Ride: '#4A90D9' };
-  const SPORT_NAMES = { 'Run / Trail': 'Course', Ride: 'Vélo', WeightTraining: 'Muscu', Swim: 'Natation', Walk: 'Marche', Hike: 'Rando' };
+  const SPORT_NAMES = { 'Run / Trail': 'Course', Ride: 'Vélo', WeightTraining: 'Muscu', Swim: 'Natation', Walk: 'Marche', Hike: 'Rando', Workout: 'Autre séance', Elliptical: 'Elliptique', Rowing: 'Aviron', NordicSki: 'Ski de fond', BackcountrySki: 'Ski de rando', AlpineSki: 'Ski alpin', RockClimbing: 'Escalade', Soccer: 'Football' };
+  /** Nom affiché d'un sport ; type Intervals.icu inconnu : mots séparés (« TableTennis » -> « Table Tennis »). */
+  const sportName = (sp) => SPORT_NAMES[sp] || String(sp).replace(/([a-z])([A-Z])/g, '$1 $2');
   const EXTRA_SPORT_COLORS = ['#35c46f', '#a78bfa', '#eab308', '#ec4899', '#14b8a6', '#94a3b8', '#f97316', '#0ea5e9'];
   const PERIOD_COLORS = ['#7f8c96', '#ff8a3d', '#1fc46a', '#a78bfa', '#e0b020', '#ec4899', '#14b8a6'];
   const LAST_PERIOD_COLOR = '#19b3ff';
@@ -1363,7 +1365,7 @@
     const order = Object.keys(SPORT_NAMES);
     const rank = (sp) => (order.includes(sp) ? order.indexOf(sp) : order.length);
     const choices = [...allSports].sort((a, b) => rank(a) - rank(b));
-    sportsEl.innerHTML = allSports.length > 1 ? segmented('cmp-sport', 'Sport', [['', 'Tout'], ...choices.map((sp) => [sp, SPORT_NAMES[sp] || sp])], sport || '') : '';
+    sportsEl.innerHTML = allSports.length > 1 ? segmented('cmp-sport', 'Sport', [['', 'Tout'], ...choices.map((sp) => [sp, sportName(sp)])], sport || '') : '';
     onSegment('cmp-sport', (key) => {
       cmpState.sport = key || null;
       saveCmpState();

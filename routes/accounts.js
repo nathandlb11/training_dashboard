@@ -4,6 +4,7 @@ const express = require('express');
 const { getAthleteOptions } = require('../src/athletes');
 const { fetchAthleteProfile } = require('../src/intervalsApi');
 const store = require('../src/accountStore');
+const activityLog = require('../src/activityLog');
 const { requestedAthleteId } = require('../src/athleteSelection');
 
 const router = express.Router();
@@ -63,6 +64,18 @@ router.get('/api/accounts', handle(async () => {
   // Compte d'un athlète absent de la liste (retiré d'Intervals.icu, ou liste illisible) : reste gérable.
   for (const [id, a] of byId) if (!athletes.some((o) => o.id === id)) rows.push({ ...a, unlisted: true });
   return { rows };
+}));
+
+// Journal : `who` = nom Intervals.icu enregistré avec le compte, sinon l'identifiant.
+router.get('/api/accounts/activity', handle(async () => {
+  try {
+    const [entries, accounts] = await Promise.all([activityLog.list(), store.list()]);
+    const names = new Map(accounts.map((a) => [a.athleteId, a.name]));
+    return { entries: entries.map((e) => ({ ...e, who: names.get(e.athleteId) || e.user })) };
+  } catch (e) {
+    console.error('[accounts]', e.message);
+    throw Object.assign(new Error("L'activité ne peut pas être lue pour le moment. Recharge la page."), { status: 503 });
+  }
 }));
 
 router.post('/api/accounts', handle(async (req) => {

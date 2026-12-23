@@ -2027,6 +2027,9 @@ body { font-size: 15.5px; letter-spacing: 0.005em; }
   .topbar .tab { flex: 1 1 0; min-width: 0; flex-direction: column; justify-content: center; gap: 4px; padding: 4px 0; min-height: 46px; font-size: 0.74rem; letter-spacing: 0.04em; border-bottom: none; }
   .topbar .tab svg { display: block; width: 21px; height: 21px; }
   .topbar .tab.active { color: var(--accent); }
+  /* Page toujours plus haute que l'écran : sur l'écran d'accueil de l'iPhone, si le corps de la page est
+     fixe ou trop court, iOS place le bas de l'écran trop haut et la barre d'onglets remonte. */
+  body:has(.tabs) { min-height: calc(100vh + env(safe-area-inset-top, 0px) + 1px); }
   main, .planning-page { padding-bottom: calc(var(--tabbar) + 24px); }
   .planning-main { padding-bottom: 0; }
   .cache-refresh-badge { bottom: calc(var(--tabbar) + 12px); }
@@ -2045,9 +2048,7 @@ body { font-size: 15.5px; letter-spacing: 0.005em; }
 @media (max-width: 999px) { .wide-only { display: none !important; } }
 .map-options { display: contents; }
 @media (max-width: 640px) {
-  /* Page plus haute que l'écran, comme les autres onglets : sur l'écran d'accueil de l'iPhone, si le corps
-     de la page est fixe ou trop court, iOS place le bas de l'écran trop haut et la barre d'onglets remonte. */
-  .map-body { min-height: calc(100vh + env(safe-area-inset-top, 0px) + 1px); overscroll-behavior: none; }
+  .map-body { overscroll-behavior: none; }
   .map-body .topbar, .map-body .tabs { touch-action: none; }
   .map-body .map-page { position: fixed; top: var(--map-top, calc(env(safe-area-inset-top, 0px) + 60px)); left: 0; right: 0; bottom: var(--tabbar); width: auto; max-width: none; margin: 0; padding: 0; overflow: hidden; }
   .map-body .athlete-head, .map-body .map-legend, .map-body #basemapSwitch { display: none; }
@@ -2253,6 +2254,9 @@ body { font-size: 15.5px; letter-spacing: 0.005em; }
 .cmp-options summary::before { content: "›"; margin-right: 8px; transition: transform 0.15s; }
 .cmp-options[open] summary::before { transform: rotate(90deg); }
 .cmp-options .segmented { margin-top: 10px; }
+/* Sports comparés : leur nombre varie, la liste passe à la ligne au lieu de superposer les noms */
+.dash-sec #cmp-sport { flex-wrap: wrap; gap: 6px; max-width: none; padding: 0; border: none; border-radius: 0; background: none; }
+.dash-sec #cmp-sport button { flex: 0 0 auto; padding: 4px 14px; border: 1px solid var(--border); }
 @media (min-width: 900px) { .cmp-rows { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 32px; } .cmp-row:nth-child(2) { border-top: none; } }
 
 @media (max-width: 640px) {
@@ -2516,7 +2520,7 @@ strong.race-countdown { font-size: 2.2rem; font-weight: 700; color: var(--accent
   #compare-card > * { grid-column: 1; margin: 0; }
   #compare-card > .segmented { max-width: none; }
   #compare-card > #cmp-results { grid-column: 2; grid-row: 1 / -1; }
-  #cmp-sports .segmented { margin: 0; }
+  .dash-sec #cmp-sport { margin: 0; }
   #cmp-dates .cmp-periods { flex-direction: column; align-items: stretch; }
   #cmp-dates .cmp-period { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 10px; }
   #cmp-dates .cmp-period > .cmp-tag { grid-area: 1 / 1; justify-self: start; margin: 0; }
@@ -2643,10 +2647,16 @@ strong.race-countdown { font-size: 2.2rem; font-weight: 700; color: var(--accent
 .login-page form { display: flex; flex-direction: column; gap: 14px; margin-top: 16px; }
 .login-page .field input, .accounts-page .field input { width: 100%; }
 @media (max-width: 480px) { .login-page { padding-inline: 16px; } }
-/* Téléphone : « Déconnexion » en icône, pour laisser la place au nom de l'athlète */
+/* Téléphone et fenêtre étroite : « Déconnexion » en icône, pour que la barre du haut tienne en largeur */
 .logout-btn svg { display: none; }
-@media (max-width: 640px) {
+@media (max-width: 1240px) {
   .logout-btn { display: inline-grid; place-items: center; min-width: 38px; padding: 6px 10px; }
   .logout-btn svg { display: block; }
   .logout-btn span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 }
+/* Activité des coachés */
+.activity-log { margin-top: 24px; }
+.activity-log .card-top { margin-bottom: 4px; }
+.activity-log select { width: auto; max-width: 55%; }
+.activity-log .line-main span { overflow-wrap: anywhere; }
+.activity-time { flex: none; font-size: 0.84rem; color: var(--text-dim); text-align: right; }

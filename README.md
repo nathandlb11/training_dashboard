@@ -86,6 +86,10 @@ les graphiques du calendrier ni les tests de l'onglet Athlète. Il peut déplace
 ni ajouter, modifier ou supprimer une séance, ni changer ses réglages. Ces droits sont contrôlés par
 le serveur (`src/access.js`) : toute action non prévue est refusée.
 
+**Activité** (`src/activityLog.js`) : la page « Comptes » liste, pour le compte principal seulement, les connexions des
+coachés, leur première ouverture de CAP de la journée (une session dure 30 jours) et les séances qu'ils déplacent.
+Les 500 dernières lignes sont gardées. Un changement fait directement sur Intervals.icu n'y figure pas.
+
 **Stockage** (`src/accountStore.js`) : sur Vercel, une base **Upstash** est nécessaire. La base « Redis »
 gratuite (`REDIS_URL`) n'écrit rien sur disque : elle est refusée pour les comptes. Si le projet a déjà
 `REDIS_URL`, relie Upstash avec le préfixe `UPSTASH`. En local, les comptes sont dans `data/accounts.json`

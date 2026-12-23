@@ -16,6 +16,7 @@ const mapRoutes = require('./routes/map');
 const coachApiRoutes = require('./routes/coachApi');
 const accountRoutes = require('./routes/accounts');
 const accountStore = require('./src/accountStore');
+const activityLog = require('./src/activityLog');
 const { accounts, sessionFor, accountOf, fromStore, login, athleteGuard } = require('./src/access');
 
 const app = express();
@@ -136,7 +137,8 @@ app.use(async (req, res, next) => {
   next();
 });
 
-function requireDashboardAuth(req, res, next) {
+async function requireDashboardAuth(req, res, next) {
+  if (req.account) await activityLog.recordVisit(req.account); // ne lève jamais d'erreur
   if (!authConfigured() || req.account) return next();
 
   const nextUrl = encodeURIComponent(req.originalUrl || '/planning');
@@ -170,6 +172,7 @@ app.post('/login', async (req, res) => {
     const { account, error } = await login(username, password);
     if (!account) return res.status(401).render('login', { error, next: safeNext });
     openSession(req, res, account);
+    await activityLog.recordLogin(account);
     return res.redirect(safeNext);
   } catch (e) {
     return res.status(503).render('login', { error: 'Connexion impossible pour le moment. Réessaie dans un instant.', next: safeNext });
@@ -196,7 +199,10 @@ app.get('/invitation/:token', (req, res) => renderInvitation(req, res));
 app.post('/invitation/:token', async (req, res) => {
   if (!authConfigured()) return renderInvitation(req, res);
   try {
-    openSession(req, res, fromStore(await accountStore.acceptInvite(req.params.token, req.body.password)));
+    const accepted = await accountStore.acceptInvite(req.params.token, req.body.password);
+    const account = fromStore(accepted);
+    openSession(req, res, account);
+    await activityLog.recordLogin(account, accepted.renewed ? 'password' : 'joined');
     return res.redirect('/planning');
   } catch (e) {
     return renderInvitation(req, res, { status: e.status || 500, error: e.status ? e.message : "Le mot de passe n'a pas pu être enregistré. Réessaie." });

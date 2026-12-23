@@ -137,7 +137,7 @@ async function byInvite(token) {
   return account && !account.suspended && Date.now() < account.invite.exp ? account : null;
 }
 
-/** Enregistre le mot de passe choisi, use le lien et ferme les sessions ouvertes avec l'ancien. */
+/** Enregistre le mot de passe choisi, use le lien et ferme les sessions ouvertes avec l'ancien (`renewed` : il y en avait un). */
 async function acceptInvite(token, password) {
   const account = await byInvite(token);
   if (!account) throw fail(410, "Ce lien n'est plus valable.");
@@ -148,7 +148,7 @@ async function acceptInvite(token, password) {
   const { invite, ...rest } = account;
   const next = { ...rest, salt, hash: await hashPassword(text, salt), key: crypto.randomBytes(12).toString('base64url') };
   await save(next);
-  return next;
+  return { ...next, renewed: Boolean(account.hash) };
 }
 
 /** Compte correspondant à l'identifiant et au mot de passe (même suspendu), sinon null. */

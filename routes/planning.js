@@ -4,11 +4,13 @@ const express = require('express');
 const {
   createOrUpdateCalendarEvents,
   updateCalendarEvent,
+  fetchCalendarEvent,
   deleteCalendarEvent,
 } = require('../src/intervalsApi');
 const { getAthleteOptions } = require('../src/athletes');
 const { getChronicLoad, getPlannedCalendar, getPlannedCalendarWithRaces, getWorkoutLibrary, getActivityIntervals, getActivityNotes, getActivityHeartRate } = require('../src/planningData');
-const { addDaysIso, todayIso } = require('../src/dateUtils');
+const { addDaysIso, todayIso, dateOnly } = require('../src/dateUtils');
+const activityLog = require('../src/activityLog');
 const { rowsToCsv } = require('../src/csvExport');
 const { resolveAthleteId } = require('../src/athleteSelection');
 const { classifyPlannedSessions, buildRealizedZoneHistory } = require('../src/dashboardData');
@@ -237,7 +239,17 @@ router.post('/api/planning/event/:id/update', express.json(), async (req, res) =
     const { athleteId = '0', patch, confirmed } = req.body;
     if (!confirmed) return res.status(400).json({ error: 'Confirmation requise avant la modification.' });
     if (!patch) return res.status(400).json({ error: 'Modification manquante.' });
+    // Séance déplacée par un coaché : notée pour le coach, avec la date d'avant.
+    const byAthlete = Boolean(req.account && req.account.role === 'athlete');
+    const before = byAthlete ? await fetchCalendarEvent(apiKey, athleteId, req.params.id).catch(() => null) : null;
     const result = await updateCalendarEvent(apiKey, athleteId, req.params.id, patch);
+    if (byAthlete) {
+      await activityLog.record(req.account, 'move', {
+        name: String((before && before.name) || (result && result.name) || '').slice(0, 120),
+        from: dateOnly(before && before.start_date_local),
+        to: dateOnly(patch.start_date_local),
+      });
+    }
     res.json({ result });
   } catch (e) {
     res.status(500).json({ error: e.message });

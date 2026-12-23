@@ -232,6 +232,11 @@ async function updateCalendarEvent(apiKey, athleteId, eventId, patch) {
   return result;
 }
 
+/** Lit un événement du calendrier (par id Intervals.icu), sans cache. */
+function fetchCalendarEvent(apiKey, athleteId, eventId) {
+  return intervalsApiRequest('GET', `/athlete/${athleteId}/events/${encodeURIComponent(eventId)}`, apiKey);
+}
+
 /** Supprime un événement du calendrier existant (par id Intervals.icu). */
 async function deleteCalendarEvent(apiKey, athleteId, eventId) {
   const result = await intervalsApiRequest('DELETE', `/athlete/${athleteId}/events/${eventId}`, apiKey);
@@ -356,6 +361,7 @@ module.exports = {
   fetchCalendarEvents,
   createOrUpdateCalendarEvents,
   updateCalendarEvent,
+  fetchCalendarEvent,
   deleteCalendarEvent,
   fetchWorkoutFolders,
   fetchWorkoutLibrary,

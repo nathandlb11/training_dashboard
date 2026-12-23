@@ -20,6 +20,15 @@
       </section>
       <p class="caption">Un coaché voit seulement ses données. Il peut déplacer ses séances et gérer ses parcours.</p>
 
+      <section class="card race-list activity-log">
+        <div class="card-top">
+          <h2 class="card-title">Activité</h2>
+          <select id="activityFilter" aria-label="Coaché" hidden></select>
+        </div>
+        <div id="activityRows" aria-live="polite"><p class="caption">Chargement…</p></div>
+      </section>
+      <p class="caption">Connexions et séances déplacées dans CAP, visibles par toi seul. Un changement fait directement sur Intervals.icu n'apparaît pas ici.</p>
+
       <div class="modal-overlay" id="accountModal" role="dialog" aria-modal="true" aria-labelledby="accountModalTitle">
         <div class="modal-dialog">
           <p class="modal-title" id="accountModalTitle"></p>

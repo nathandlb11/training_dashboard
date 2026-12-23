@@ -151,6 +151,56 @@
     });
   }
 
+  // ── Activité des coachés ───────────────────────────────────────────────────────────────────
+  const activityEl = document.getElementById('activityRows');
+  const filterEl = document.getElementById('activityFilter');
+  const PAGE = 15;
+  let entries = [];
+  let shown = PAGE;
+
+  const isoDay = (iso) => new Date(`${iso}T12:00:00`).toLocaleDateString('fr-FR', { weekday: 'short', day: 'numeric', month: 'short' });
+  function when(ms) {
+    const d = new Date(ms);
+    const days = Math.round((new Date().setHours(0, 0, 0, 0) - new Date(ms).setHours(0, 0, 0, 0)) / 864e5);
+    const label = days === 0 ? "Aujourd'hui" : days === 1 ? 'Hier' : d.toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' });
+    return `${label}, ${d.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })}`;
+  }
+  const EVENTS = {
+    login: () => 'Connexion',
+    visit: () => 'Ouverture de CAP',
+    joined: () => 'Compte activé, première connexion',
+    password: () => 'Nouveau mot de passe choisi',
+    move: (e) => `${e.name ? `« ${esc(e.name)} »` : 'Séance'} déplacée${e.from ? ` du ${isoDay(e.from)}` : ''} au ${isoDay(e.to)}`,
+  };
+
+  function renderActivity() {
+    const list = entries.filter((e) => EVENTS[e.type] && (!filterEl.value || e.athleteId === filterEl.value));
+    if (!list.length) {
+      activityEl.innerHTML = '<p class="caption">Aucune activité pour le moment.</p>';
+      return;
+    }
+    activityEl.innerHTML = list.slice(0, shown).map((e) => `<div class="line-row">
+      <div class="line-main"><strong>${esc(e.who)}</strong><span>${EVENTS[e.type](e)}</span></div>
+      <time class="activity-time" datetime="${new Date(e.at).toISOString()}">${when(e.at)}</time>
+    </div>`).join('') + (list.length > shown ? '<button type="button" class="link-btn" id="activityMore">Afficher plus</button>' : '');
+    const more = document.getElementById('activityMore');
+    if (more) more.addEventListener('click', () => { shown += PAGE * 2; renderActivity(); });
+  }
+
+  async function loadActivity() {
+    try {
+      entries = (await api('GET', '/activity')).entries;
+    } catch (e) {
+      activityEl.innerHTML = `<div class="alert alert-error">${esc(e.message)}</div>`;
+      return;
+    }
+    const people = [...new Map(entries.map((e) => [e.athleteId, e.who]))];
+    filterEl.innerHTML = '<option value="">Tous</option>' + people.map(([id, who]) => `<option value="${esc(id)}">${esc(who)}</option>`).join('');
+    filterEl.hidden = people.length < 2;
+    renderActivity();
+  }
+  filterEl.addEventListener('change', () => { shown = PAGE; renderActivity(); });
+
   rowsEl.addEventListener('click', (e) => {
     const button = e.target.closest('button');
     if (!button) return;
@@ -161,4 +211,5 @@
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && modal.style.display === 'flex') close(); });
 
   load();
+  loadActivity();
 })();
