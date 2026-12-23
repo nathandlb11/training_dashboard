@@ -2,6 +2,7 @@
 
 const { orElse, fetchAthleteProfile, fetchAthleteCurve, updateSportSettings } = require('./intervalsApi');
 const Calc = require('./athleteCalc');
+const { prefsId, getPrefs, savePrefs } = require('./athletePrefs');
 
 // Champs des réglages de sport Intervals.icu exposés (lecture) et modifiables (écriture) par l'onglet Athlète.
 const EDITABLE_FIELDS = [
@@ -29,16 +30,28 @@ function pickSettings(s) {
   return out;
 }
 
-/** Réglages CAP et vélo de l'athlète, plus FC de repos et poids (lecture seule ici). */
+/** Réglages CAP et vélo de l'athlète, plus FC de repos et poids (lecture seule ici) et préférences CAP. */
 async function getAthleteSettings(apiKey, athleteId) {
   const profile = await fetchAthleteProfile(apiKey, athleteId);
+  // Préférences illisibles (null) : les réglages d'Intervals.icu s'affichent quand même.
+  const prefs = await getPrefs(prefsId(profile, athleteId)).catch((e) => {
+    console.error('[athletePrefs]', e.message);
+    return null;
+  });
   return {
     name: profile && profile.name ? profile.name : null,
     restingHr: profile && profile.icu_resting_hr > 0 ? profile.icu_resting_hr : null,
     weight: profile && profile.icu_weight > 0 ? profile.icu_weight : null,
     run: pickSettings(sportSettings(profile, 'Run')),
     ride: pickSettings(sportSettings(profile, 'Ride')),
+    prefs,
   };
+}
+
+/** Coche ou décoche « J'ai un capteur cardio » (gardé par CAP, pas par Intervals.icu). */
+async function saveHrSensor(apiKey, athleteId, hrSensor) {
+  const profile = await fetchAthleteProfile(apiKey, athleteId);
+  return savePrefs(prefsId(profile, athleteId), { hrSensor });
 }
 
 // ── Validation de l'écriture ─────────────────────────────────────────────────
@@ -264,4 +277,4 @@ async function getFieldData(apiKey, athleteId, { sport = 'Run', period = '90d', 
     : { sport: 'Run', period: curves, gap: !!gap, ...(await runFieldData(apiKey, athleteId, curves, !!gap)) };
 }
 
-module.exports = { getAthleteSettings, saveSportSettings, getFieldData, validatePatch, EDITABLE_FIELDS, PERIODS };
+module.exports = { getAthleteSettings, saveSportSettings, saveHrSensor, getFieldData, validatePatch, EDITABLE_FIELDS, PERIODS };

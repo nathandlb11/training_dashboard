@@ -5,9 +5,11 @@
  * de Claude (/api/coach/prediction).
  *
  * Prédiction (course sur route de distance connue) :
- *  1. Base : allure seuil réglée dans Intervals.icu, ajustée légèrement (quart de l'écart, ±2 % max)
- *     d'après les blocs de travail sous le seuil des 8 dernières semaines, rapportés à la FC
- *     (allure × (FC seuil − FC repos) / (FC bloc − FC repos)).
+ *  La FC ne sert que si « J'ai un capteur cardio » est coché dans les paramètres de l'athlète
+ *  (athletePrefs.js, décoché par défaut) : ajustement du seuil (1) et dérive cardiaque des tests (4).
+ *  1. Base : allure seuil réglée dans Intervals.icu. Avec capteur, ajustée légèrement (quart de l'écart, ±2 % max)
+ *     d'après les blocs proches du seuil des 8 dernières semaines (route, 5 min et plus), rapportés à
+ *     la FC (allure × (FC seuil − FC repos) / (FC bloc − FC repos)). Pas assez de blocs : pas d'ajustement.
  *  2. Endurance spécifique (semi, marathon) : sortie longue et volume hebdo, réalisés et planifiés.
  *  3. Seuil → VDOT (Daniels, seuil = 88 % du VDOT) → temps sur la distance, fourchette ±1,5 %.
  *  4. Séances tests à l'allure cible (nom AS5, AS10, AS21, AS42) : allure tenue et dérive cardiaque ;
@@ -20,11 +22,28 @@
 const { orElse, fetchIntervalsEvents, fetchCalendarEvents, fetchAthleteProfile, fetchActivityIntervals } = require('./intervalsApi');
 const { addDaysIso, dateRangeIso, compareIso, dateOnly } = require('./dateUtils');
 const Calc = require('./athleteCalc');
+const { prefsId, getPrefs } = require('./athletePrefs');
 const sessionLoad = require('./sessionLoad.json');
 const { effectiveRpeForPlanned } = require('./calculations');
 
 const WINDOW_DAYS = 56;
 const MIN_BLOCK_S = 180;
+// Blocs qui servent à estimer le seuil. Trails et footings en sont exclus : la fatigue, le terrain ou
+// l'allure trop éloignée du seuil faussent le rapport allure ↔ FC. Avant 5 min, la FC n'a pas fini de
+// monter et le seuil paraît trop rapide. Au-delà de 10 min, un bloc ne pèse pas plus.
+const THRESHOLD_BLOCK = {
+  minS: 290, // 5 min, à quelques secondes près (tour coupé à la main)
+  maxWeightS: 600,
+  hr: [0.88, 1.02], // × FC seuil
+  speed: [0.85, 1.1], // × allure seuil réglée
+  minBlocks: 3,
+  minSessions: 2,
+};
+// Séance test : les blocs nettement plus lents que le plus rapide (échauffement, retour au calme) sont ignorés.
+const TEST_BLOCK_MIN_SPEED = 0.9;
+// Test couru en entier : distance d'une traite à 5 % près (le GPS mesure souvent un peu court).
+const FULL_TEST_MIN_DISTANCE = 0.95;
+const FULL_TEST_MAX_PAUSE_S = 30;
 const MAX_QUALITY_SESSIONS = 25;
 const RUN_TYPES = new Set(['Run', 'VirtualRun', 'TrailRun']);
 const ROAD_TYPES = new Set(['Run', 'VirtualRun']);
@@ -215,6 +234,42 @@ const workBlocks = (raw) => (raw && Array.isArray(raw.icu_intervals) ? raw.icu_i
   }))
   .filter((b) => b.speed > 0);
 
+/** Bloc assez long et assez proche du seuil pour l'estimer (`setThr` en m/s, null si non réglé). */
+function isThresholdBlock(b, lthr, setThr) {
+  const within = (v, [lo, hi]) => v >= lo && v <= hi;
+  return b.secs >= THRESHOLD_BLOCK.minS && within(b.hr / lthr, THRESHOLD_BLOCK.hr)
+    && (!setThr || within(b.speed / setThr, THRESHOLD_BLOCK.speed));
+}
+
+/** Blocs courus à l'allure du test, sans l'échauffement ni le retour au calme. */
+function testBlocks(blocks) {
+  const fastest = Math.max(0, ...blocks.map((b) => b.speed));
+  return blocks.filter((b) => b.speed >= fastest * TEST_BLOCK_MIN_SPEED);
+}
+
+/**
+ * La distance du test a-t-elle été courue d'une traite ? On additionne les tours qui se suivent à l'allure
+ * du test, quel que soit le découpage de la montre (un seul tour, un tour par km, dernier tour très court).
+ * Une récupération, ou une pause de la montre, interrompt la suite : 5 × 1 km n'est pas un 5 km.
+ */
+function ranFullDistance(raw, blocks, distanceM) {
+  const minSpeed = Math.max(0, ...blocks.map((b) => b.speed)) * TEST_BLOCK_MIN_SPEED;
+  let metres = 0;
+  for (const iv of (raw && Array.isArray(raw.icu_intervals) ? raw.icu_intervals : [])) {
+    const moving = num(iv.moving_time) || num(iv.elapsed_time) || 0;
+    if (moving <= 1) continue; // tour vide laissé par un appui sur la montre
+    const speed = num(iv.gap) > 0 ? num(iv.gap) : num(iv.average_speed) || 0;
+    const paused = (num(iv.elapsed_time) || moving) - moving > FULL_TEST_MAX_PAUSE_S;
+    if (!(minSpeed > 0) || speed < minSpeed || paused) {
+      metres = 0;
+      continue;
+    }
+    metres += num(iv.distance) || (num(iv.average_speed) || speed) * moving;
+    if (metres >= distanceM * FULL_TEST_MIN_DISTANCE) return true;
+  }
+  return false;
+}
+
 /** Pénalité d'endurance (fraction de vitesse) pour le semi et le marathon. */
 function endurancePenalty(distanceM, longestKm, weeklyKm) {
   const req = distanceM >= 40000 ? { long: 30, weekly: 60, pLong: 0.06, pWeek: 0.05 }
@@ -244,54 +299,70 @@ async function predictRace(apiKey, athleteId, goal, today, form) {
   ]);
   const settings = (profile && Array.isArray(profile.sportSettings) ? profile.sportSettings : []).find((s) => (s.types || []).includes('Run')) || {};
   const lthr = num(settings.lthr);
+  const setThr = num(settings.threshold_pace) > 0 ? num(settings.threshold_pace) : null;
   const restHr = num(profile && profile.icu_resting_hr) || 50;
   const runs = (acts || []).filter((a) => RUN_TYPES.has(a.type) && num(a.moving_time) > 0);
   const eventByActivity = new Map((events || []).filter((e) => e.paired_activity_id).map((e) => [String(e.paired_activity_id), e]));
   const nameOf = (a) => `${a.name || ''} ${(eventByActivity.get(String(a.id)) || {}).name || ''}`;
   const steps = [];
+  // Préférence illisible : calcul par défaut, sans la FC.
+  const { hrSensor } = await getPrefs(prefsId(profile, athleteId)).catch((e) => {
+    console.error('[athletePrefs]', e.message);
+    return { hrSensor: false };
+  });
 
-  // 1. Séances de qualité : activités liées à une séance planifiée, ou séances tests.
+  // 1. Séances tests et, avec capteur cardio, activités sur route liées à une séance planifiée.
   const quality = runs
-    .filter((a) => eventByActivity.has(String(a.id)) || TEST_RE.test(nameOf(a)))
+    .filter((a) => (hrSensor && ROAD_TYPES.has(a.type) && eventByActivity.has(String(a.id))) || TEST_RE.test(nameOf(a)))
     .sort((a, b) => compareIso(b.start_date_local, a.start_date_local))
     .slice(0, MAX_QUALITY_SESSIONS);
   const withBlocks = [];
   for (let i = 0; i < quality.length; i += 4) {
     const chunk = quality.slice(i, i + 4);
-    const res = await Promise.all(chunk.map((a) => fetchActivityIntervals(apiKey, a.id).then(workBlocks).catch(orElse([]))));
-    chunk.forEach((a, k) => withBlocks.push({ a, blocks: res[k] }));
+    const res = await Promise.all(chunk.map((a) => fetchActivityIntervals(apiKey, a.id).catch(orElse(null))));
+    chunk.forEach((a, k) => withBlocks.push({ a, raw: res[k], blocks: workBlocks(res[k]) }));
   }
 
-  const estimates = [];
-  let blockCount = 0;
+  const estimates = []; // blocs proches du seuil
+  const roughEstimates = []; // tous les blocs sur route, si aucune allure seuil n'est réglée
   for (const { a, blocks } of withBlocks) {
     if (TEST_RE.test(nameOf(a))) continue; // tests traités à part
     const age = daysBetween(dateOnly(a.start_date_local), today);
     for (const b of blocks) {
       if (!(lthr > restHr) || !(b.hr > restHr) || b.hr < lthr * 0.75 || b.hr > lthr * 1.02) continue;
       const thr = b.speed * ((lthr - restHr) / (b.hr - restHr));
-      estimates.push({ v: thr, w: b.secs * (1 - age / (WINDOW_DAYS * 1.5)) });
-      blockCount++;
+      const estimate = { v: thr, w: Math.min(b.secs, THRESHOLD_BLOCK.maxWeightS) * (1 - age / (WINDOW_DAYS * 1.5)), activityId: a.id };
+      roughEstimates.push(estimate);
+      if (isThresholdBlock(b, lthr, setThr)) estimates.push(estimate);
     }
   }
   // 1. Base : allure seuil réglée dans Intervals.icu. Ajustement léger (±2 % max, quart de l'écart)
-  //    d'après les blocs sous le seuil des séances récentes (allure tenue pour la FC mesurée).
-  const setThr = num(settings.threshold_pace) > 0 ? num(settings.threshold_pace) : null;
-  const hrThr = wQuantile(estimates, 0.5);
+  //    d'après les blocs proches du seuil des séances récentes (allure tenue pour la FC mesurée).
+  const enough = estimates.length >= THRESHOLD_BLOCK.minBlocks
+    && new Set(estimates.map((x) => x.activityId)).size >= THRESHOLD_BLOCK.minSessions;
+  const used = enough ? estimates : setThr ? [] : roughEstimates;
+  const blockCount = used.length;
+  const usedSessions = new Set(used.map((x) => x.activityId)).size;
+  const hrThr = wQuantile(used, 0.5);
   let base = setThr || hrThr;
   let nudge = 0;
   if (setThr) {
     steps.push(`Base : allure seuil réglée dans Intervals.icu, ${Calc.fmtPace(1000 / setThr)}/km.`);
-    if (hrThr && blockCount >= 3) {
+    if (!hrSensor) {
+      steps.push('FC non utilisée : « J\'ai un capteur cardio » n\'est pas coché dans les paramètres de l\'athlète.');
+    } else if (hrThr) {
       const gap = hrThr / setThr - 1;
       nudge = clamp(gap * 0.25, -0.02, 0.02);
-      steps.push(`Séances récentes : ${blockCount} blocs sous le seuil (${WINDOW_DAYS / 7} semaines) ; rapportée à la FC (seuil ${lthr}, repos ${restHr}), leur allure correspond à un seuil de ${Calc.fmtPace(1000 / hrThr)}/km `
+      steps.push(`Séances récentes : ${blockCount} blocs proches du seuil sur ${usedSessions} séances (${WINDOW_DAYS / 7} semaines) ; rapportée à la FC (seuil ${lthr}, repos ${restHr}), leur allure correspond à un seuil de ${Calc.fmtPace(1000 / hrThr)}/km `
         + `→ ajustement ${nudge >= 0 ? '+' : ''}${(nudge * 100).toFixed(1)} % (quart de l'écart, 2 % au plus).`);
     } else {
-      steps.push('Séances récentes : pas assez de blocs sous le seuil avec FC pour ajuster.');
+      steps.push(`Séances récentes : ${estimates.length} bloc${estimates.length > 1 ? 's' : ''} fiable${estimates.length > 1 ? 's' : ''} pour vérifier ce seuil, allure gardée telle quelle `
+        + `(il en faut ${THRESHOLD_BLOCK.minBlocks}, sur ${THRESHOLD_BLOCK.minSessions} séances : sur route, 5 min et plus, FC proche du seuil).`);
     }
   } else if (hrThr) {
     steps.push(`Base : pas d'allure seuil dans Intervals.icu ; seuil estimé d'après ${blockCount} blocs récents, ${Calc.fmtPace(1000 / hrThr)}/km.`);
+  } else {
+    steps.push("Pas d'allure seuil réglée dans Intervals.icu : renseigne-la dans les paramètres de l'athlète.");
   }
 
   // 2. Endurance (semi, marathon) : sortie longue et volume (4 dernières semaines + planifié jusqu'à J-7).
@@ -317,30 +388,35 @@ async function predictRace(apiKey, athleteId, goal, today, form) {
 
   // 4. Séances tests (AS5 / AS10 / AS21 / AS42) : allure tenue et dérive cardiaque.
   const tests = [];
-  for (const { a, blocks } of withBlocks) {
+  for (const { a, raw, blocks: allBlocks } of withBlocks) {
     const m = nameOf(a).match(TEST_RE);
+    const blocks = testBlocks(allBlocks);
     if (!m || !blocks.length) continue;
     const secs = blocks.reduce((t, b) => t + b.secs, 0);
     const speed = blocks.reduce((t, b) => t + b.speed * b.secs, 0) / secs;
     let drift = null;
     const hrBlocks = blocks.filter((b) => b.hr > 0);
-    if (hrBlocks.length >= 2) {
+    if (!hrSensor) {
+      drift = null;
+    } else if (hrBlocks.length >= 2) {
       const first = hrBlocks[0];
       const last = hrBlocks[hrBlocks.length - 1];
       drift = ((last.hr / last.speed) / (first.hr / first.speed) - 1) * 100;
     } else if (num(a.decoupling) != null) {
       drift = num(a.decoupling);
     }
-    const penalty = drift != null && drift > 5 ? (drift - 5) / 100 : 0;
     const testDist = TEST_DISTANCES[m[1]];
+    // Distance courue en entier : l'allure est celle d'une vraie course, la FC monte forcément.
+    const full = ranFullDistance(raw, blocks, testDist);
+    const penalty = !full && drift != null && drift > 5 ? (drift - 5) / 100 : 0;
     // Allure tenue = allure de course sur la distance du test, ramenée à la distance visée (VDOT).
     const vdot = Calc.vdotFromPerformance(testDist, testDist / (speed * (1 - penalty)));
     const time = vdot ? Calc.predictTimeS(vdot, goal.distanceM) * (testDist === goal.distanceM ? 1 : 1 + pen.value) : null;
     if (!time) continue;
     const date = dateOnly(a.start_date_local);
     tests.push({ date, label: `AS${m[1]}`, time, drift, secs });
-    steps.push(`Test ${date} « ${(a.name || '').trim()} » : ${Math.round(secs / 60)} min à ${Calc.fmtPace(1000 / speed)}/km, dérive cardiaque `
-      + `${drift == null ? 'inconnue' : `${drift.toFixed(1)} %`}${penalty ? ` (au-delà de 5 % : −${(penalty * 100).toFixed(1)} %)` : ' (allure validée)'} → ${Calc.fmtHms(time)}.`);
+    steps.push(`Test ${date} « ${(a.name || '').trim()} » : ${Math.round(secs / 60)} min à ${Calc.fmtPace(1000 / speed)}/km`
+      + `${!hrSensor ? '' : `, dérive cardiaque ${drift == null ? 'inconnue' : `${drift.toFixed(1)} %`}${penalty ? ` (au-delà de 5 % : −${(penalty * 100).toFixed(1)} %)` : full && drift > 5 ? ' (distance courue en entier : pas de pénalité)' : ' (allure validée)'}`} → ${Calc.fmtHms(time)}.`);
   }
 
   if (!model && !tests.length) return { trail, steps, prediction: null };
@@ -367,7 +443,7 @@ async function predictRace(apiKey, athleteId, goal, today, form) {
       paceMid: mid / (goal.distanceM / 1000),
       confidence,
       blocks: blockCount,
-      sessions: withBlocks.length,
+      sessions: usedSessions,
       tests: tests.length,
     },
   };
@@ -466,7 +542,7 @@ function reportToText(r) {
   ];
   if (r.trail) lines.push('Course de trail : pas de chrono prédit (modèle valable sur route) ; les éléments ci-dessous donnent un niveau sur plat.');
   const p = r.prediction;
-  lines.push(p ? `Chrono prédit : ${Calc.fmtHms(p.fast)} – ${Calc.fmtHms(p.slow)} (≈ ${Calc.fmtHms(p.mid)}, ${Calc.fmtPace(p.paceMid)}/km), confiance ${p.confidence} (${p.blocks} blocs, ${p.sessions} séances de qualité, ${p.tests} tests AS).` : 'Chrono prédit : non calculable.');
+  lines.push(p ? `Chrono prédit : ${Calc.fmtHms(p.fast)} – ${Calc.fmtHms(p.slow)} (≈ ${Calc.fmtHms(p.mid)}, ${Calc.fmtPace(p.paceMid)}/km), confiance ${p.confidence} (${p.blocks} blocs retenus sur ${p.sessions} séances, ${p.tests} tests AS).` : 'Chrono prédit : non calculable.');
   lines.push('', 'Détail du calcul :', ...r.steps.map((x) => `- ${x}`));
   if (r.candidates && r.candidates.length) {
     lines.push('', 'Séances planifiées qui ressemblent à des tests d\'allure cible sans nom AS (à renommer après accord) :');

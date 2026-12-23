@@ -3,7 +3,7 @@
 const express = require('express');
 const { getAthleteOptions } = require('../src/athletes');
 const { resolveAthleteId } = require('../src/athleteSelection');
-const { getAthleteSettings, saveSportSettings, getFieldData } = require('../src/athleteData');
+const { getAthleteSettings, saveSportSettings, saveHrSensor, getFieldData } = require('../src/athleteData');
 
 const { roadPredictions } = require('../src/racePrediction');
 const { todayIso } = require('../src/dateUtils');
@@ -48,6 +48,20 @@ router.put('/api/athlete/settings', express.json({ limit: '64kb' }), async (req,
     res.json({ settings: await saveSportSettings(apiKey, athleteId, settingsId, patch) });
   } catch (e) {
     res.status(/^(Champ|Valeur|Zones|Noms|Nombre|Allure|FC|FTP|Aucune)/.test(e.message) ? 400 : 500).json({ error: e.message });
+  }
+});
+
+// Préférences propres à CAP : rien n'est écrit sur Intervals.icu.
+router.put('/api/athlete/prefs', express.json({ limit: '4kb' }), async (req, res) => {
+  const apiKey = getApiKey();
+  if (!apiKey) return res.status(400).json({ error: 'Clé API Intervals.icu manquante.' });
+  const { athleteId = '0', hrSensor } = req.body || {};
+  if (typeof hrSensor !== 'boolean') return res.status(400).json({ error: 'Préférence invalide.' });
+  try {
+    res.json({ prefs: await saveHrSensor(apiKey, String(athleteId), hrSensor) });
+  } catch (e) {
+    console.error('[athletePrefs]', e.message);
+    res.status(500).json({ error: "La préférence n'a pas pu être enregistrée. Réessaie." });
   }
 });
 

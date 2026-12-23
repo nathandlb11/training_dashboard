@@ -149,16 +149,24 @@ Code : `src/racePrediction.js`. Détail lisible par Claude : `GET /api/coach/pre
   écarts-types (< −1,5 très basse, −1,5 à −0,5 basse, normale jusqu'à +1,5, au-delà haute) ; FC de
   repos en bpm (normale jusqu'à +2,5, élevée jusqu'à +5, au-delà très élevée). Zones aussi dans l'API coach (`etat`). Zone visée un jour de course : +5 à +25 %.
 - **Chrono prédit** (course sur route de distance connue), en fourchette avec un indice de confiance :
-  1. base : allure seuil réglée dans Intervals.icu (profil, course à pied) ; à défaut, estimation par la FC ;
-  2. léger ajustement par les séances récentes : blocs de travail (intervalles WORK de 3 min et plus) des
+  1. base : allure seuil réglée dans Intervals.icu (profil, course à pied) ; à défaut, et avec un capteur
+     cardio seulement, estimation par la FC ;
+  2. seulement si **« J'ai un capteur cardio »** est coché dans Athlète → Paramètres → Course (décoché par
+     défaut, gardé par CAP dans Upstash ou `data/athlete-prefs.json` en local, `src/athletePrefs.js`), léger
+     ajustement par les séances récentes : blocs proches du seuil (sur route, 5 min et plus, FC de 88
+     à 102 % de la FC seuil, allure de 85 à 110 % de l'allure seuil ; un bloc pèse 10 min au plus) des
      8 dernières semaines, ramenés au seuil par la réserve de FC
      (allure × (FC seuil − FC repos) / (FC bloc − FC repos)) ; un quart de l'écart avec le seuil
-     d'Intervals, ±2 % au plus, appliqué s'il y a au moins 3 blocs ;
+     d'Intervals, ±2 % au plus, appliqué s'il y a au moins 3 blocs sur 2 séances. Sinon, le seuil
+     d'Intervals est gardé tel quel. Trails, footings et répétitions courtes sont écartés (fatigue et
+     terrain d'un côté, retard de la FC de l'autre) ;
   3. allure seuil → VDOT de Daniels → temps sur la distance ;
   4. endurance (semi, marathon) : sortie longue et volume hebdo réalisés et planifiés ;
   5. fourchette ±1,5 % (élargie de la moitié de l'ajustement) ;
-  6. séances tests nommées **AS5, AS10, AS21, AS42** : allure tenue et dérive cardiaque (au-delà de
-     5 %, ralentissement proportionnel) ; 40 % du résultat, 70 % sur les 6 dernières semaines.
+  6. séances tests nommées **AS5, AS10, AS21, AS42** : allure tenue (sans l'échauffement ni le retour au calme) et, avec un capteur cardio, dérive
+     cardiaque (au-delà de 5 %, ralentissement proportionnel, sauf si la distance du test est courue
+     d'une traite, à 5 % près : l'allure compte alors telle quelle) ; 40 % du résultat, 70 % sur les 6 dernières semaines.
+  Le détail du calcul (« Calcul », dans Compétition) est réservé au compte principal, pour la route comme pour le trail.
 - **Prédiction trail** (GPX lu dans le navigateur : distance, D+, profil) : distance-effort = distance
   + coût × D+ (4,5 m de plat par m de D+, jusqu'à 10 en montagne), puis loi de Riegel sur la
   distance-effort à partir de chaque trail passé retenu : par défaut les courses du calendrier

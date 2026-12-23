@@ -119,4 +119,7 @@ function athleteGuard(req, res, next) {
   });
 }
 
-module.exports = { accounts, sessionFor, accountOf, fromStore, login, athleteGuard };
+/** Détail du calcul des chronos : réservé au compte principal (ou à tous sans authentification). */
+const stepsFor = (req, steps) => (req.account && req.account.role === 'athlete' ? [] : steps || []);
+
+module.exports = { stepsFor, accounts, sessionFor, accountOf, fromStore, login, athleteGuard };

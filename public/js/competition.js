@@ -29,7 +29,7 @@
   }
 
   // ── Chrono prédit : valeur, allure et fourchette ────────────────────────────
-  /** `source` : sur quoi repose la prédiction (« 25 séances, 5 tests AS »). */
+  /** Détail du calcul : coach seulement. `source` : sur quoi repose la prédiction (« 4 séances, 2 tests AS »). */
   function chronoHtml(p, source, steps, distanceM) {
     const pace = p.paceMid || (distanceM ? p.mid / (distanceM / 1000) : null);
     const span = p.slow - p.fast;
@@ -38,8 +38,9 @@
     return `
       <div class="chrono"><strong>${fmtHms(p.mid)}</strong>${pace ? `<span>${fmtPace(pace)}/km</span>` : ''}</div>
       <div class="chrono-range" role="img" aria-label="Entre ${fmtHms(p.fast)} et ${fmtHms(p.slow)}"><div><i></i><b style="left:${at.toFixed(1)}%"></b></div><span style="left:18%">${fmtHms(p.fast)}</span><span style="left:82%">${fmtHms(p.slow)}</span></div>
-      <details class="race-steps"><summary><span>Confiance ${p.confidence} · ${source}</span><b>Calcul</b></summary><ul>${(steps || []).map((x) => `<li>${escapeHtml(x)}</li>`).join('')}</ul></details>`;
+      ${boot.readOnly ? `<p class="caption">Confiance ${p.confidence}</p>` : `<details class="race-steps"><summary><span>Confiance ${p.confidence} · ${source}</span><b>Calcul</b></summary><ul>${(steps || []).map((x) => `<li>${escapeHtml(x)}</li>`).join('')}</ul></details>`}`;
   }
+  const roadSource = (p) => (p.sessions || p.tests ? `${p.sessions} séance${p.sessions > 1 ? 's' : ''}, ${p.tests} test${p.tests > 1 ? 's' : ''} AS` : 'allure seuil seulement');
   const trailSource = (p) => (p.races ? `${p.races} trail${p.races > 1 ? 's' : ''} passé${p.races > 1 ? 's' : ''}` : 'allure seuil seulement');
   const trailQs = (distanceM, dplusM, name) => new URLSearchParams({ athleteId, distanceM: Math.round(distanceM), dplusM: Math.round(dplusM || 0), name: name || '', ...selectionQs() });
 
@@ -55,7 +56,7 @@
     const race = (d.upcoming || []).find((r) => r.date === g.date && r.name === g.name);
     let chrono;
     if (d.trail) chrono = `<div id="goalChrono"><p class="caption">${race && race.distanceM ? 'Calcul du chrono…' : 'Ouvre la course pour ajouter son GPX.'}</p></div>`;
-    else if (p) chrono = chronoHtml(p, `${p.sessions} séance${p.sessions > 1 ? 's' : ''}, ${p.tests} test${p.tests > 1 ? 's' : ''} AS`, d.steps);
+    else if (p) chrono = chronoHtml(p, roadSource(p), d.steps);
     else chrono = '<p class="caption">Pas assez de données pour prédire un chrono.</p>';
     node.innerHTML = `
       <section class="race-goal card${d.trail ? ' is-trail' : ''}">

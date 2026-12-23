@@ -14,6 +14,7 @@ const { trailPredictionReport } = require('../src/trailPrediction');
 const { addRace, updateRace, listRaces } = require('../src/raceEvents');
 const { addDaysIso } = require('../src/dateUtils');
 const { orElse } = require('../src/intervalsApi');
+const { stepsFor } = require('../src/access');
 
 const router = express.Router();
 const getApiKey = () => process.env.INTERVALS_API_KEY || '';
@@ -53,7 +54,7 @@ router.get('/api/competition/data', async (req, res) => {
       fitnessGain: (r.form && r.form.fitnessGain) || null,
       trail: r.trail || false,
       prediction: r.prediction || null,
-      steps: r.steps || [],
+      steps: stepsFor(req, r.steps),
       upcoming: races.map((x) => ({ ...x, daysToGo: days(x.date) })),
     });
   } catch (e) {
@@ -77,7 +78,8 @@ router.get('/api/competition/trail-prediction', async (req, res) => {
   try {
     const route = hasRoute ? { distanceM, dplusM, name: String(req.query.name || '').slice(0, 120) || null } : null;
     const selection = { include: idList(req.query.include), exclude: idList(req.query.exclude) };
-    res.json(await trailPredictionReport(apiKey, String(req.query.athleteId || '0'), route, todayIso(), selection));
+    const r = await trailPredictionReport(apiKey, String(req.query.athleteId || '0'), route, todayIso(), selection);
+    res.json({ ...r, steps: stepsFor(req, r.steps) });
   } catch (e) {
     res.status(500).json({ error: e.message });
   }

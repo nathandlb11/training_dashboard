@@ -9,6 +9,7 @@ const { prepareActivities, collectZoneIds, normalizeZoneTimes } = require('../sr
 const { rowsToCsv } = require('../src/csvExport');
 const { resolveAthleteId } = require('../src/athleteSelection');
 const { racePredictionReport } = require('../src/racePrediction');
+const { stepsFor } = require('../src/access');
 
 const router = express.Router();
 
@@ -113,7 +114,7 @@ router.get('/api/dashboard/race-prediction', async (req, res) => {
   if (!apiKey) return res.status(400).json({ error: 'Clé API Intervals.icu manquante.' });
   try {
     const r = await racePredictionReport(apiKey, String(req.query.athleteId || '0'), todayIso());
-    res.json({ trail: r.trail, prediction: r.prediction, steps: r.steps || [], goalDate: r.goal ? r.goal.date : null });
+    res.json({ trail: r.trail, prediction: r.prediction, steps: stepsFor(req, r.steps), goalDate: r.goal ? r.goal.date : null });
   } catch (e) {
     res.status(500).json({ error: e.message });
   }

@@ -200,6 +200,40 @@
       <div class="value-row">${items.filter(([label, v]) => v || label !== 'FTP' || s === 'ride').map(([label, v, unit]) => `<div><strong>${v ? String(v).replace('.', ',') : '–'}${v ? ` <small>${unit}</small>` : ''}</strong><span>${label}</span></div>`).join('')}</div></div>`;
   }
 
+  /** Préférence gardée par CAP : enregistrée tout de suite, sans passer par Intervals.icu. */
+  function hrSensorHtml(s) {
+    if (s !== 'run') return '';
+    const known = Boolean(loaded.prefs);
+    const note = known ? 'Coché : ta FC ajuste légèrement les chronos prédits. Sinon, ils viennent de ton allure seuil et de tes tests AS.' : 'Préférence indisponible pour le moment. Recharge la page.';
+    return `<div class="card"><h3 class="card-title">Chronos prédits</h3>
+      <label class="switch"><input type="checkbox" id="hrSensor" ${known && loaded.prefs.hrSensor ? 'checked' : ''} ${readOnly || !known ? 'disabled' : ''} /><span class="switch-track"></span><span>J'ai un capteur cardio</span></label>
+      <p class="caption" style="margin:10px 0 0;">${note}</p></div>`;
+  }
+
+  async function saveHrSensor(input) {
+    const id = athleteId;
+    const hrSensor = input.checked;
+    input.disabled = true;
+    try {
+      const res = await fetch('/api/athlete/prefs', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ athleteId: id, hrSensor }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(body.error || `HTTP ${res.status}`);
+      if (id !== athleteId || !loaded) return;
+      loaded.prefs = body.prefs;
+      toast(hrSensor ? 'Ta FC compte maintenant dans les chronos prédits.' : 'Ta FC ne compte plus dans les chronos prédits.');
+      if ($('predSlot')) loadPredictions();
+    } catch (e) {
+      input.checked = !hrSensor;
+      if (id === athleteId) toast(`Échec : ${e.message}`, true);
+    } finally {
+      input.disabled = false;
+    }
+  }
+
   /** Plage de chaque zone dans l'unité de l'athlète. */
   function zoneRanges(f, kind) {
     const b = f[`${kind}_zones`] || [];
@@ -241,7 +275,7 @@
       return;
     }
     if (!editing || readOnly) {
-      $('settingsBody').innerHTML = `${thresholdSummaryHtml(sport)}${zoneSummaryHtml(sport)}${appZonesHtml(sport)}`;
+      $('settingsBody').innerHTML = `${thresholdSummaryHtml(sport)}${hrSensorHtml(sport)}${zoneSummaryHtml(sport)}${appZonesHtml(sport)}`;
       return;
     }
     $('settingsBody').innerHTML = `
@@ -519,7 +553,11 @@
     const races = d.predictions || [];
     if (!races.length) return '<div class="card"><h3 class="card-title">Chronos prédits</h3><p class="caption">Règle ton allure seuil dans les paramètres pour les calculer.</p></div>';
     const when = d.goal ? `pour le ${fmtDate(d.goal.date)} (${escHtml(d.goal.name)})` : "aujourd'hui";
-    const base = d.thresholdPace ? `ton allure seuil réglée (${paceOf(d.thresholdPace)}) et tes séances récentes` : 'tes séances récentes';
+    const base = [
+      d.thresholdPace ? `ton allure seuil réglée (${paceOf(d.thresholdPace)})` : '',
+      races.some((r) => r.sessions) ? 'tes séances récentes' : '',
+      races.some((r) => r.tests) ? 'tes tests AS' : '',
+    ].filter(Boolean).join(' et ');
     return `<div class="card"><h3 class="card-title">Chronos prédits</h3>
       <div class="value-row">${races.map((r) => `<div><span>${r.label}</span><strong>${C.fmtHms(r.mid)}</strong><span>${C.fmtPace(r.paceMid)}/km</span></div>`).join('')}</div>
       <p class="caption">Même calcul que dans Compétition, ${when} : d'après ${base}, à plat.</p></div>`;
@@ -827,6 +865,7 @@
     } catch (_) { /* valeurs illisibles : ignorées */ }
   });
 
+  $('settingsBody').addEventListener('change', (e) => { if (e.target.id === 'hrSensor') saveHrSensor(e.target); });
   $('discardBtn').addEventListener('click', () => {
     form = { run: clone(loaded.run), ride: clone(loaded.ride) };
     editing = false;
