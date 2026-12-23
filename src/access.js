@@ -64,7 +64,7 @@ const MOVE = /^\/planning\/event\/[\w-]+\/update$/;
 const ACTIVITY = /^\/(?:planning\/activity\/([\w-]+)\/(?:intervals|notes|heartrate)|map\/activity\/([\w-]+)\/route)$/;
 const READ = [
   /^\/dashboard-data$/,
-  /^\/dashboard\/(compare|export-csv|race-prediction)$/,
+  /^\/dashboard\/(compare|export-csv|pace-zones|race-prediction)$/,
   /^\/widget-data$/,
   /^\/athletes$/,
   /^\/planning\/(calendar|chronic|zone-history|export-csv)$/,
