@@ -629,9 +629,10 @@
   /** Mini-barre de répartition par zone en bas d'une carte de séance planifiée. */
   function chipZoneBarHtml(zones) {
     if (!zones || !zones.minutes || !zones.minutes.some((m) => m > 0)) return '';
-    const label = ZONE_NAMES.map((n, i) => (zones.minutes[i] >= 0.5 ? `${n} ${fmtZoneMin(zones.minutes[i])}` : null)).filter(Boolean).join(' · ');
-    return `<div class="chip-zonebar" title="${escHtml(label)}">${zones.minutes
-      .map((m, i) => (m > 0 ? `<span style="flex:${m};background:${ZONE_COLORS[i]}"></span>` : ''))
+    const parts = zoneParts(zones.minutes, zones.veryEasy);
+    const label = parts.map((p) => (p.min >= 0.5 ? `${p.name} ${fmtZoneMin(p.min)}` : null)).filter(Boolean).join(' · ');
+    return `<div class="chip-zonebar" title="${escHtml(label)}">${parts
+      .map((p) => (p.min > 0 ? `<span style="flex:${p.min};background:${p.color}"></span>` : ''))
       .join('')}</div>`;
   }
 
@@ -953,13 +954,35 @@
   /** Infobulle d'une étape planifiée : zone · durée · cible d'allure demandée · distance estimée. */
   const stepTitle = (st, name) => [st.label, name, fmtZoneMin(st.min), st.target, st.km > 0 ? fmtEstKm(st.km) : null].filter(Boolean).join(' · ');
 
+  /** Zones à afficher, de la plus facile à la plus dure. `veryEasy` : minutes à RPE 1 (séances au RPE),
+   * sorties de l'EF pour avoir leur propre couleur ; null = pas de ligne « Très facile ». */
+  function zoneParts(minutes, veryEasy = null) {
+    const parts = ZONE_NAMES.map((name, i) => ({ zone: i, name, color: ZONE_COLORS[i], min: minutes[i] - (i === 0 ? veryEasy || 0 : 0) }));
+    return veryEasy == null ? parts : [{ zone: VERY_EASY, name: VERY_EASY_NAME, color: VERY_EASY_COLOR, min: veryEasy }, ...parts];
+  }
+
+  /** Couleur, nom et hauteur (%) d'une étape dans les déroulés (zone null = sans allure ni puissance exploitable). */
+  function stepLook(st) {
+    if (st.veryEasy) return { color: VERY_EASY_COLOR, name: VERY_EASY_NAME, height: 28 };
+    if (st.zone == null) return { color: 'var(--border)', name: 'Sans zone', height: 25 };
+    return { color: ZONE_COLORS[st.zone], name: ZONE_NAMES[st.zone], height: 40 + st.zone * 20 };
+  }
+
+  /** Une barre par étape : largeur = durée, hauteur / couleur = zone. */
+  const stepBarsHtml = (steps) => steps
+    .map((st) => {
+      const { color, name, height } = stepLook(st);
+      return `<span style="flex:${st.min};height:${height}%;background:${color}" title="${escHtml(stepTitle(st, name))}"></span>`;
+    })
+    .join('');
+
   /** Barre 100 % empilée des minutes par zone. */
-  function zoneStackHtml(minutes) {
+  function zoneStackHtml(minutes, veryEasy) {
     const total = minutes.reduce((a, b) => a + b, 0);
     if (!(total > 0)) return '<div class="zone-stack empty"></div>';
-    return `<div class="zone-stack">${minutes
-      .map((m, i) => (m > 0
-        ? `<span style="flex:${m};background:${ZONE_COLORS[i]}" title="${ZONE_NAMES[i]} : ${fmtZoneMin(m)} (${Math.round((m / total) * 100)} %)"></span>`
+    return `<div class="zone-stack">${zoneParts(minutes, veryEasy)
+      .map((p) => (p.min > 0
+        ? `<span style="flex:${p.min};background:${p.color}" title="${p.name} : ${fmtZoneMin(p.min)} (${Math.round((p.min / total) * 100)} %)"></span>`
         : ''))
       .join('')}</div>`;
   }
@@ -968,9 +991,7 @@
   function zoneProfileHtml(steps) {
     const total = steps.reduce((a, st) => a + st.min, 0);
     if (!(total > 0)) return '';
-    return `<div class="zone-profile">${steps
-      .map((st) => `<span style="flex:${st.min};height:${40 + st.zone * 20}%;background:${ZONE_COLORS[st.zone]}" title="${escHtml(stepTitle(st, ZONE_NAMES[st.zone]))}"></span>`)
-      .join('')}</div>`;
+    return `<div class="zone-profile">${stepBarsHtml(steps)}</div>`;
   }
 
   /** Ligne dépliable "Fréquence cardiaque" sous le déroulé réalisé : même grille et même largeur que
@@ -992,27 +1013,22 @@
   function zoneTimelineHtml(steps, scaleMin) {
     const total = steps.reduce((a, st) => a + st.min, 0);
     if (!(total > 0)) return '<div class="zone-timeline"></div>';
-    const segs = steps
-      .map((st) => {
-        const color = st.zone != null ? ZONE_COLORS[st.zone] : 'var(--border)';
-        const name = st.zone != null ? ZONE_NAMES[st.zone] : 'Sans zone';
-        return `<span style="flex:${st.min};height:${st.zone != null ? 40 + st.zone * 20 : 25}%;background:${color}" title="${escHtml(stepTitle(st, name))}"></span>`;
-      })
-      .join('');
-    return `<div class="zone-timeline"><div class="zone-timeline-inner" style="width:${Math.min(100, (total / scaleMin) * 100)}%">${segs}</div></div>`;
+    return `<div class="zone-timeline"><div class="zone-timeline-inner" style="width:${Math.min(100, (total / scaleMin) * 100)}%">${stepBarsHtml(steps)}</div></div>`;
   }
 
   /**
    * Bloc "Temps par zone". `planned` / `realized` : minutes [4] ou null. `plannedSteps` /
    * `realizedSteps` ([{ zone, min }]) : déroulé de la séance (étapes prévues, intervalles réalisés),
-   * affiché à la place de la barre empilée correspondante quand il est connu.
+   * affiché à la place de la barre empilée correspondante quand il est connu. Séance au RPE à venir :
+   * `veryEasy` (minutes à RPE 1) ajoute la ligne verte, `rpeTargets` remplace les bornes ; face au
+   * réalisé (classé à l'allure), le vert ne se voit que dans le déroulé prévu.
    */
-  function zoneBlockHtml({ planned, realized, steps, realizedSteps, bounds, targetBounds, km, hrSlot = false }) {
+  function zoneBlockHtml({ planned, realized, steps, realizedSteps, bounds, targetBounds, rpeTargets, veryEasy, km, hrSlot = false }) {
     const both = planned && realized;
     const totalOf = (arr) => (arr ? arr.reduce((a, b) => a + b, 0) : 0);
     const main = realized || planned;
     const mainTotal = totalOf(main);
-    const stackRow = (label, arr) => `<div class="zone-stack-row"><span class="zone-stack-label">${label}</span>${zoneStackHtml(arr)}<span class="zone-stack-total">${fmtZoneMin(totalOf(arr))}</span></div>`;
+    const stackRow = (label, arr) => `<div class="zone-stack-row"><span class="zone-stack-label">${label}</span>${zoneStackHtml(arr, arr === planned ? veryEasy : null)}<span class="zone-stack-total">${fmtZoneMin(totalOf(arr))}</span></div>`;
     // Analyse d'une séance réalisée : déroulés prévu / réalisé alignés sur la même échelle de temps.
     const hasTimelines = realized && ((steps && steps.length) || (realizedSteps && realizedSteps.length));
     const stepsTotal = (arr) => (arr ? arr.reduce((a, st) => a + st.min, 0) : 0);
@@ -1027,23 +1043,27 @@
     // Bornes : celles demandées par la séance quand une allure précise est visée (la ligne garde la
     // couleur de la zone où tombe le milieu de la cible), sinon celles de la zone.
     const boundsCell = (i) => {
+      const rpe = !both && rpeTargets && rpeTargets[i];
+      const pace = targetBounds && targetBounds[i];
+      if (rpe) return `<span title="RPE demandé">${escHtml([pace, rpe].filter(Boolean).join(' · '))}</span>`;
+      if (i === VERY_EASY) return '<span class="caption">RPE 1</span>';
       const target = targetBounds && targetBounds[i];
       if (target) return `<span title="${escHtml(`Allure demandée${bounds && bounds[i] ? ` (zone : ${bounds[i]})` : ''}`)}">${escHtml(target)}</span>`;
       return bounds && bounds[i] ? `<span class="caption">${escHtml(bounds[i])}</span>` : '–';
     };
-    const rows = ZONE_NAMES.map((name, i) => {
+    const rows = zoneParts(main, both || !planned ? null : veryEasy).map(({ zone: i, name, color, min }) => {
       const cells = [
-        `<span class="zone-dot" style="background:${ZONE_COLORS[i]}"></span>${name}`,
+        `<span class="zone-dot" style="background:${color}"></span>${name}`,
         boundsCell(i),
       ];
       if (both) {
         const diff = Math.round(realized[i] - planned[i]);
         cells.push(fmtZoneMin(planned[i]), fmtZoneMin(realized[i]), diff === 0 ? '=' : `${diff > 0 ? '+' : '−'}${fmtZoneMin(Math.abs(diff))}`);
       } else {
-        cells.push(fmtZoneMin(main[i]), mainTotal > 0 ? `${Math.round((main[i] / mainTotal) * 100)} %` : '–');
+        cells.push(fmtZoneMin(min), mainTotal > 0 ? `${Math.round((min / mainTotal) * 100)} %` : '–');
         if (withKm) cells.push(km[i] > 0 ? fmtEstKm(km[i]) : '–');
       }
-      const empty = both ? planned[i] < 0.5 && realized[i] < 0.5 : main[i] < 0.5;
+      const empty = both ? planned[i] < 0.5 && realized[i] < 0.5 : min < 0.5;
       return `<tr${empty ? ' class="zone-row-empty"' : ''}>${cells.map((c) => `<td>${c}</td>`).join('')}</tr>`;
     }).join('');
 
@@ -1093,6 +1113,8 @@
       steps: z.steps,
       bounds: z.bounds,
       targetBounds: z.targetBounds,
+      rpeTargets: z.rpeTargets,
+      veryEasy: z.veryEasy,
       km: z.km,
     });
   }
@@ -1485,7 +1507,7 @@
    * l'échauffement, récupérations…) : on cherche, en gardant l'ordre, l'appariement étape -> tour
    * qui maximise la ressemblance (durée et allure / puissance proches de la cible), chaque tour
    * servant au plus une fois. Échauffement, retour au calme et repos typés par Intervals.icu exclus.
-   * Renvoie Map(index d'intervalle -> { status: 'ok' | 'high' | 'low', label, approx, delta }).
+   * Renvoie Map(index d'intervalle -> { status: 'ok' | 'high' | 'low' | 'rpe', label, approx, delta }).
    */
   function checkIntervalTargets(rows, targets, sportKey) {
     const out = new Map();
@@ -1512,6 +1534,10 @@
       }
     }
     for (const [r, t] of pairs) {
+      if (t.rpe) { // étape au RPE : aucune allure demandée, donc rien à juger
+        out.set(r.index, { status: 'rpe', label: t.rpe });
+        continue;
+      }
       const v = intervalTargetValue(r, t.unit);
       if (!(v > 0)) continue;
       // Cible en plage : la plage fait déjà la tolérance, on n'ajoute que la moitié de la marge.
@@ -1546,7 +1572,8 @@
     if (!checks || !checks.size) return '';
     const words = TARGET_WORDS[sportKey === 'Ride' ? 'watts' : 'speed'];
     let ok = 0, high = 0, low = 0;
-    checks.forEach((c) => (c.status === 'high' ? high++ : c.status === 'low' ? low++ : ok++));
+    checks.forEach((c) => (c.status === 'high' ? high++ : c.status === 'low' ? low++ : c.status === 'ok' ? ok++ : 0));
+    if (!ok && !high && !low) return ''; // séance au RPE
     const parts = [`<span class="tgt-chip tgt-ok">${ok} dans la cible</span>`];
     if (high) parts.push(`<span class="tgt-chip tgt-high">▲ ${high} ${words.high}</span>`);
     if (low) parts.push(`<span class="tgt-chip tgt-low">▼ ${low} ${words.low}</span>`);
@@ -1556,6 +1583,7 @@
   /** Cellule "Cible" d'un intervalle : badge seul (plage prévue et écart au survol). */
   function targetCellHtml(c, sportKey) {
     if (!c) return '–';
+    if (c.status === 'rpe') return `<span title="RPE demandé : pas de cible d'allure">${escHtml(c.label)}</span>`;
     const words = TARGET_WORDS[sportKey === 'Ride' ? 'watts' : 'speed'];
     const target = `Cible ${c.label}${c.approx ? ' (bornes de la zone prévue)' : ''}`;
     if (c.status === 'ok') return `<span class="tgt-badge tgt-ok" title="${escHtml(target)}">✓ dans la cible</span>`;
@@ -1597,7 +1625,7 @@
         cells.push(r.avgHr != null ? `${r.avgHr} bpm` : '–');
         cells.push(r.maxHr != null ? `${r.maxHr} bpm` : '–');
         const c = checks.get(r.index);
-        const cls = [c && c.status !== 'ok' ? `tgt-row-${c.status}` : '', isRestLap(r) ? 'lap-rest' : ''].filter(Boolean).join(' ');
+        const cls = [c && c.status !== 'ok' && c.status !== 'rpe' ? `tgt-row-${c.status}` : '', isRestLap(r) ? 'lap-rest' : ''].filter(Boolean).join(' ');
         const rowCls = cls ? ` class="${cls}"` : '';
         return `<tr${rowCls}>${cells.map((c) => `<td>${c}</td>`).join('')}</tr>`;
       })
@@ -1615,7 +1643,7 @@
       .map((r) => ({ zone: r.zone, min: r.movingTime / 60, label: `#${r.index}${r.typeLabel ? ' ' + r.typeLabel : ''}` }));
     if (!zones || !zones.minutes) {
       return planned
-        ? zoneBlockHtml({ planned, steps: plannedSteps, bounds: plannedZones.bounds, targetBounds: plannedZones.targetBounds, km: plannedZones.km })
+        ? zoneBlockHtml({ planned, steps: plannedSteps, bounds: plannedZones.bounds, targetBounds: plannedZones.targetBounds, rpeTargets: plannedZones.rpeTargets, veryEasy: plannedZones.veryEasy, km: plannedZones.km })
         : '';
     }
     return zoneBlockHtml({ planned, realized: zones.minutes, steps: plannedSteps, realizedSteps, bounds: zones.bounds, targetBounds: plannedZones && plannedZones.targetBounds, hrSlot: true });
@@ -2175,6 +2203,10 @@
   // attente / modifiées (zones déduites de la description), mises à jour en direct.
   const ZONE_NAMES = ['EF', 'Zone grise', 'Sub-seuil', 'VO2'];
   const ZONE_COLORS = ['#3b82f6', '#94a3b8', '#f59e0b', '#ef4444'];
+  // Séances au RPE : RPE 1, sous l'EF (les autres RPE reprennent les 4 zones, voir src/stepRpe.js).
+  const VERY_EASY = 4;
+  const VERY_EASY_NAME = 'Très facile';
+  const VERY_EASY_COLOR = '#22c55e';
   const ZONE_HISTORY_WEEKS = 9; // 4 semaines affichées + 4 pour la moyenne de la 1re + marge
 
   function zoneRgba(hex, alpha) {
@@ -2243,13 +2275,15 @@
     if (el.editModal.style.display === 'flex') updateEditZones();
   }
 
-  /** Minutes par zone des séances planifiées restantes, par semaine (modifs / suppressions / ajouts en attente appliqués). */
+  /** Minutes par zone (4 zones + très facile, sorti de l'EF) des séances planifiées restantes, par semaine (modifs / suppressions / ajouts en attente appliqués). */
   function plannedZoneMinutesByWeek() {
     const byWeek = {};
     forEachPlannedZones((date, zones) => {
       const week = getMondayIso(date);
-      const arr = byWeek[week] || (byWeek[week] = [0, 0, 0, 0]);
+      const arr = byWeek[week] || (byWeek[week] = [0, 0, 0, 0, 0]);
       zones.minutes.forEach((m, i) => (arr[i] += m));
+      arr[0] -= zones.veryEasy || 0;
+      arr[VERY_EASY] += zones.veryEasy || 0;
     });
     return byWeek;
   }
@@ -2343,10 +2377,10 @@
     if (!canvas || !window.QualityCoherence) return;
     const QC = window.QualityCoherence;
     const current = currentWeekIso();
-    const zero = () => [0, 0, 0, 0];
+    const zero = () => [0, 0, 0, 0, 0];
     const realBy = zoneHistory || {};
     const plannedBy = plannedZoneMinutesByWeek();
-    const real = (w) => realBy[w] || zero();
+    const real = (w) => (realBy[w] ? [...realBy[w], 0] : zero()); // réalisé classé à l'allure : jamais « très facile »
     const planned = (w) => (w >= current && plannedBy[w]) || zero();
     const total = (w) => real(w).map((v, i) => v + planned(w)[i]);
     const weekSum = (arr) => arr.reduce((t, v) => t + v, 0);
@@ -2364,11 +2398,11 @@
         data: timelineWeeks.map((w) => ({ x: w, y: hours(real(w)[i]) })),
       });
     });
-    ZONE_NAMES.forEach((name, i) => {
+    zoneParts(zero(), 0).forEach(({ zone: i, name, color }) => {
       datasets.push({
         type: 'bar', label: `${name} (prévu)`, zoneIndex: i, isPlanned: true, stack: 'zones', borderRadius: 3,
-        backgroundColor: zoneRgba(ZONE_COLORS[i], 0.28),
-        borderColor: zoneRgba(ZONE_COLORS[i], 0.85),
+        backgroundColor: zoneRgba(color, 0.28),
+        borderColor: zoneRgba(color, 0.85),
         borderWidth: { top: 1, left: 1, right: 1, bottom: 0 },
         data: timelineWeeks.map((w) => ({ x: w, y: hours(planned(w)[i]) })),
       });
@@ -2415,10 +2449,10 @@
               const hasReal = real(w)[i] > 0;
               return ctx.dataset.isPlanned ? !hasReal : hasReal;
             },
-            itemSort: (a, b) => b.dataset.zoneIndex - a.dataset.zoneIndex,
+            itemSort: (a, b) => (b.dataset.zoneIndex % VERY_EASY) - (a.dataset.zoneIndex % VERY_EASY) || a.dataset.zoneIndex - b.dataset.zoneIndex, // très facile en dernier
             callbacks: {
               title: (items) => (items.length ? `Semaine du ${fmtDateFR(items[0].raw.x)}` : ''),
-              label: (ctx) => `${ZONE_NAMES[ctx.dataset.zoneIndex]} : ${fmtMinutes(Math.round(total(ctx.raw.x)[ctx.dataset.zoneIndex]))}`,
+              label: (ctx) => `${ZONE_NAMES[ctx.dataset.zoneIndex] || VERY_EASY_NAME} : ${fmtMinutes(Math.round(total(ctx.raw.x)[ctx.dataset.zoneIndex]))}`,
               footer: (items) => {
                 if (!items.length) return [];
                 const w = items[0].raw.x;

@@ -107,7 +107,7 @@ function convertSession(event, profile) {
   const settings = D.sportSettingsFor(profile, event.type) || D.sportSettingsFor(profile, isBike ? 'Ride' : 'Run');
   const doc = event.workout_doc;
   const hasDoc = Boolean(doc && Array.isArray(doc.steps) && doc.steps.length);
-  const raw = hasDoc ? D.unrollWorkoutSteps(doc.steps) : D.stepsFromDescription(event.description, isBike);
+  const raw = D.plannedSteps(doc, event.description, isBike);
   const steps = raw.map(({ step, secs }) => {
     const { bucket } = isBike ? D.classifyBikeStep(step, settings) : D.classifyRunStep(step, settings);
     const out = { secs: Math.round(secs), zone: bucket, label: step.text || '', target: targetText(step) };

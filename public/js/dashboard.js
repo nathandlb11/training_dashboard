@@ -30,6 +30,8 @@
   let hrZoneSelection = null; // Set<string> des sports cochés pour le graphique zones FC (null = pas encore initialisé)
   const PACE_ZONE_COLORS = ['#3b82f6', '#94a3b8', '#f59e0b', '#ef4444']; // EF / zone grise / sub-seuil / VO2 (allure, puissance, combiné)
 
+  const VERY_EASY_COLOR = '#22c55e'; // séances au RPE : RPE 1
+
   function debounce(fn, ms) {
     let t;
     return (...args) => {
@@ -144,6 +146,7 @@
     } catch (e) {
       // Graphique alors limité au vélo, comme quand l'allure n'est pas disponible (sauf s'il en avait déjà).
       const known = shown.paceZonePending ? await CapCache.get(`${key}:pace`) : undefined;
+      if (known === undefined) shown.paceZoneFailed = true;
       if (seq === requestSeq && shown.paceZonePending) applyPace(shown, known === undefined ? null : JSON.parse(known));
       CapCache.reportError(e, true);
       return;
@@ -699,7 +702,17 @@
     destroyChart(chartKey);
     const el = document.getElementById(canvasId);
     if (!el) return;
-    const plannedRows = planned && Array.isArray(planned.rows) ? planned.rows : [];
+    let plannedRows = planned && Array.isArray(planned.rows) ? planned.rows : [];
+    // Séances au RPE : la part à RPE 1 sort de l'EF, en vert (seulement s'il y en a).
+    const veryEasyIndex = compact && plannedRows.some((r) => selected.has(r.sport) && r.veryEasy > 0) ? zoneIds.length : -1;
+    if (veryEasyIndex > 0) {
+      zoneIds = [...zoneIds, 'Très facile'];
+      zoneLabels = [...zoneLabels, 'Très facile (RPE 1)'];
+      colors = [...colors.slice(0, veryEasyIndex), VERY_EASY_COLOR];
+      plannedRows = plannedRows.map((r) => ({ ...r, minutes: [r.minutes[0] - (r.veryEasy || 0), ...r.minutes.slice(1), r.veryEasy || 0] }));
+    }
+    const rank = (i) => (i === veryEasyIndex ? -1 : i); // de la plus facile à la plus dure
+    const byRank = zoneIds.map((_, i) => i).sort((a, b) => rank(a) - rank(b));
     const allWeeks = [...new Set([...weeks, ...plannedRows.map((r) => r.week)])].sort();
     const sumByWeek = (list) => {
       const map = new Map(allWeeks.map((w) => [w, zoneIds.map(() => 0)]));
@@ -721,7 +734,7 @@
       const total = weekTotals.get(w);
       return { x: w, y: Math.round((minutes / 60) * 10) / 10, minutes, pct: total > 0 ? Math.round((minutes / total) * 100) : 0 };
     };
-    const datasets = zoneIds.map((id, i) => ({
+    const datasets = byRank.map((i) => ({
       type: 'bar',
       label: zoneLabels[i],
       data: allWeeks.map((w) => point(realByWeek, w, i)),
@@ -733,7 +746,7 @@
     }));
     const hasPlanned = plannedRows.some((r) => selected.has(r.sport));
     if (hasPlanned) {
-      zoneIds.forEach((id, i) => {
+      byRank.forEach((i) => {
         datasets.push({
           type: 'bar',
           label: zoneLabels[i] + PLANNED_SUFFIX,
@@ -771,7 +784,7 @@
         const hasReal = realByWeek.get(w)[ctx.dataset.zoneIndex] > 0;
         return ctx.dataset.isPlanned ? !hasReal : hasReal;
       },
-      itemSort: (a, b) => b.dataset.zoneIndex - a.dataset.zoneIndex, // VO2 en haut, comme la pile
+      itemSort: (a, b) => rank(b.dataset.zoneIndex) - rank(a.dataset.zoneIndex), // VO2 en haut, comme la pile
       callbacks: {
         title: (items) => (items.length ? `Semaine du ${items[0].raw.x.slice(8, 10)}/${items[0].raw.x.slice(5, 7)}` : ''),
         label: (ctx) => `${zoneIds[ctx.dataset.zoneIndex]} : ${fmtHours(zoneMinutes(ctx.raw.x, ctx.dataset.zoneIndex) / 60)}`,
@@ -925,6 +938,9 @@
       setVisible('combined-wrap', false);
       filtersEl.style.display = 'none';
       subFiltersEl.style.display = 'none';
+      emptyEl.textContent = data.paceZoneFailed
+        ? "Les zones d'allure n'ont pas pu être chargées. Recharge la page dans un moment."
+        : "Aucune donnée d'allure CAP ni de puissance vélo sur la période sélectionnée.";
       emptyEl.style.display = 'block';
       caption.textContent = '';
       return;
@@ -1610,7 +1626,7 @@
   // Rendu global
   // ------------------------------------------------------------
   const SECTIONS = [
-    { key: 'charge', label: 'Charge', coachOnly: true },
+    { key: 'charge', label: 'Charge' },
     { key: 'recup', label: 'Récup', title: 'Récupération' },
     { key: 'volume', label: 'Volume' },
     { key: 'intensite', label: 'Intensité' },
@@ -1666,10 +1682,7 @@
       return;
     }
 
-    // Compte athlète : vue allégée, sans KPI, charge ni Efficiency Factor.
-    const full = !boot.readOnly;
-    const sections = SECTIONS.filter((x) => full || !x.coachOnly);
-    if (!sections.some((x) => x.key === section)) section = sections[0].key;
+    if (!SECTIONS.some((x) => x.key === section)) section = SECTIONS[0].key;
     const chronic = data.acwrChart.currentChronicLoad;
     const dateLabel = document.getElementById('dashDate');
     if (dateLabel) {
@@ -1677,7 +1690,7 @@
         + new Date(`${refDate(data)}T00:00:00`).toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' });
     }
     const title = document.getElementById('dashTitle');
-    if (title && full) title.textContent = data.meta.pastEnd ? "Vue d'ensemble" : "Aujourd'hui";
+    if (title) title.textContent = data.meta.pastEnd ? "Vue d'ensemble" : "Aujourd'hui";
     const cards = {
       charge: () => `
         <div class="card card-wide">
@@ -1710,23 +1723,23 @@
           <div class="checkbox-group" id="combined-filters"></div>
           <div class="subfilters" id="combined-subfilters"></div>
           <div class="chart-wrap" id="combined-wrap"><canvas id="chart-combined"></canvas></div>
-          <p class="alert alert-info" id="combined-empty" style="display:none;">Aucune donnée d'allure CAP ni de puissance vélo sur la période sélectionnée.</p>
+          <p class="alert alert-info" id="combined-empty" style="display:none;"></p>
           <p class="caption chart-note" id="combined-caption"></p>
         </div>
-        ${full ? `<div class="card card-wide">
+        <div class="card card-wide">
           <div class="card-top"><h3 class="card-title">Efficiency Factor hebdomadaire</h3></div>
           ${segmented('ef-sport', 'Sport', Object.entries(EF).map(([k, v]) => [k, v.label]), efSport)}
           <div class="chart-wrap" id="ef-wrap"><canvas id="chart-ef"></canvas></div>
           <p class="alert alert-info" id="ef-empty" style="display:none;">Aucune donnée d'Efficiency Factor sur la période sélectionnée.</p>
-        </div>` : ''}`,
+        </div>`,
     };
     els.content.innerHTML = `
-      ${full ? renderKpis(data) : ''}
+      ${renderKpis(data)}
       <div class="dash-nav" id="dash-nav" role="group" aria-label="Thèmes">
-        ${sections.map((x) => `<button type="button" data-key="${x.key}">${x.label}</button>`).join('')}
+        ${SECTIONS.map((x) => `<button type="button" data-key="${x.key}">${x.label}</button>`).join('')}
       </div>
       <div class="dash-range">${segmented('dash-range', 'Période affichée', [['6s', '6 sem.'], ['3m', '3 mois'], ['tout', rangeAllLabel(data)], ['dates', 'Dates…']], range)}</div>
-      ${sections.map((x) => `
+      ${SECTIONS.map((x) => `
         <section class="dash-sec" data-sec="${x.key}">
           <h2 class="dash-section">${x.title || x.label}</h2>
           ${x.key === 'comparer' ? renderCompareCard() : `<div class="grid-2 dash-charts">${cards[x.key]()}</div>`}
@@ -1739,10 +1752,8 @@
       drawn.set(canvasId, fn);
       fn();
     });
-    if (full) {
-      lazy('chart-load', () => renderLoadChart(data));
-      lazy('chart-ef', () => renderEfficiencyChart(data));
-    }
+    lazy('chart-load', () => renderLoadChart(data));
+    lazy('chart-ef', () => renderEfficiencyChart(data));
     if (data.wellnessChart.dates.length) {
       lazy('chart-hrv', () => renderWellnessChart(data, 'hrv'));
       lazy('chart-rhr', () => renderWellnessChart(data, 'rhr'));

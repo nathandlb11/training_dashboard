@@ -14,6 +14,7 @@ const {
 } = require('./calculations');
 const { dateOnly, addDaysIso, weekStartMonday, dateRangeIso, todayIso, compareIso } = require('./dateUtils');
 const { fmtTime, parseDescriptionSteps } = require('./format');
+const { RPE_BOUNDS, parseRpe, rpeBucket, rpeLabel } = require('./stepRpe');
 const sessionLoad = require('./sessionLoad.json');
 const zoneCache = require('./zoneCache');
 const { linkSameDay } = require('./sessionLink');
@@ -455,6 +456,17 @@ function plannedIntensityPct(description) {
   return weighted / totalMin;
 }
 
+/** Palier d'intensité d'une séance planifiée : % des étapes, sinon RPE moyen des étapes (séance au RPE). */
+function plannedIntensityBucket(description) {
+  const byPct = intensityBucket(plannedIntensityPct(description));
+  if (byPct) return byPct;
+  const steps = stepsFromDescription(description, false).filter(({ step }) => step.rpe);
+  const secs = steps.reduce((t, s) => t + s.secs, 0);
+  if (!(secs > 0)) return null;
+  const rpe = steps.reduce((t, s) => t + ((s.step.rpe.lo + s.step.rpe.hi) / 2) * s.secs, 0) / secs;
+  return rpe < 4 ? 'easy' : rpe < 6 ? 'moderate' : 'hard';
+}
+
 /** Moyenne de TRIMP/minute des séances réelles, par sport et par palier d'intensité (icu_intensity),
  * avec repli sur la moyenne du sport seul puis sur la moyenne globale. Sert de base à l'estimation
  * du TRIMP d'une séance planifiée (pas de FC prévisionnelle réelle disponible pour la calculer). */
@@ -520,7 +532,7 @@ function buildPlannedTrimpByWeek(rawFutureEvents, realActivities, realActivityDa
   const byWeek = new Map();
   for (const e of rows) {
     const sport = sportLabelFor(e.type);
-    const bucket = intensityBucket(plannedIntensityPct(e.description));
+    const bucket = plannedIntensityBucket(e.description);
     const perMin = lookup(sport, bucket);
     if (perMin == null) continue;
     const week = weekStartMonday(e.date);
@@ -1187,18 +1199,7 @@ async function buildPaceZoneChart(f, canonicalWeeks, profile, apiKey, plannedCtx
 // ACTUELLES (FTP, allure seuil, zones) puisqu'elles s'appliqueront aux séances à venir.
 // ------------------------------------------------------------
 
-/** Déplie les blocs de répétition : [{ step, secs }] (durée multipliée par le nombre de répétitions). */
-function flattenWorkoutSteps(steps, mult = 1, out = []) {
-  for (const s of Array.isArray(steps) ? steps : []) {
-    if (!s) continue;
-    if (Array.isArray(s.steps) && s.steps.length) flattenWorkoutSteps(s.steps, mult * (s.reps > 0 ? s.reps : 1), out);
-    else if (s.duration > 0) out.push({ step: s, secs: s.duration * mult });
-  }
-  return out;
-}
-
-/** Comme flattenWorkoutSteps, mais en déroulant les répétitions (8x [2m, 1m] -> 16 étapes) au lieu
- * de multiplier leur durée : sert au déroulé chronologique d'une séance (même total par zone). */
+/** Étapes dans l'ordre chronologique, répétitions déroulées (8x [2m, 1m] -> 16 étapes) : [{ step, secs }]. */
 function unrollWorkoutSteps(steps, out = []) {
   for (const s of Array.isArray(steps) ? steps : []) {
     if (!s) continue;
@@ -1209,6 +1210,25 @@ function unrollWorkoutSteps(steps, out = []) {
   }
   return out;
 }
+
+/**
+ * Étapes d'une séance planifiée : [{ step, secs }], depuis son workout_doc, à défaut sa description.
+ * `step.rpe` ({ lo, hi }) sur les étapes au RPE, c'est-à-dire sans cible d'allure, de FC ni de puissance.
+ */
+function plannedSteps(doc, description, isBike) {
+  const fromText = stepsFromDescription(description, isBike);
+  const list = doc && Array.isArray(doc.steps) && doc.steps.length ? unrollWorkoutSteps(doc.steps) : null;
+  if (!list) return fromText;
+  const rpes = list.map(({ step }) => parseRpe(step.text));
+  // Texte d'étape sans RPE alors que la description en a : repris de celle-ci si les étapes se correspondent.
+  const useText = !rpes.some(Boolean) && fromText.length === list.length;
+  return list.map(({ step, secs }, i) => {
+    const rpe = useText ? fromText[i].step.rpe : rpes[i];
+    return rpe && !hasTarget(step) ? { step: { ...step, rpe }, secs } : { step, secs };
+  });
+}
+
+const hasTarget = (step) => Boolean(step.pace || step.hr || step.power);
 
 /** Milieu d'une cible : { value } ou { start, end }. */
 function targetMid(t) {
@@ -1270,16 +1290,19 @@ function upcomingWorkouts(futureRaw, typesSet, today, realActivityDates) {
 
 /**
  * Agrège des séances planifiées en minutes hebdomadaires par palier. `classify(step)` renvoie
- * { bucket, estimated } (estimated = palier déduit d'une cible FC, faute de cible allure/puissance).
+ * { bucket, estimated, veryEasy } (estimated = palier déduit d'une cible FC ou RPE, faute de cible
+ * allure/puissance ; veryEasy = RPE 1).
  */
 function buildPlannedZoneRows(workouts, nBuckets, labelFn, classify) {
   let totalSecs = 0;
   let estimatedSecs = 0;
-  const agg = aggregateWeeklyBuckets(workouts, nBuckets, labelFn, (e) => {
-    const acc = new Array(nBuckets).fill(0);
-    for (const { step, secs } of flattenWorkoutSteps(e.workout_doc.steps)) {
-      const { bucket, estimated } = classify(step, e);
+  // Un palier de plus en interne : part « très facile » (RPE 1), déjà comptée dans le premier palier.
+  const agg = aggregateWeeklyBuckets(workouts, nBuckets + 1, labelFn, (e) => {
+    const acc = new Array(nBuckets + 1).fill(0);
+    for (const { step, secs } of plannedSteps(e.workout_doc, e.description, BIKE_TYPES.has(normalizeSportKey(e.type)))) {
+      const { bucket, estimated, veryEasy } = classify(step, e);
       acc[bucket] += secs;
+      if (veryEasy) acc[nBuckets] += secs;
       totalSecs += secs;
       if (estimated) estimatedSecs += secs;
     }
@@ -1287,7 +1310,7 @@ function buildPlannedZoneRows(workouts, nBuckets, labelFn, classify) {
   });
   return {
     sports: agg.sports,
-    rows: agg.rows,
+    rows: agg.rows.map(({ minutes, ...r }) => ({ ...r, minutes: minutes.slice(0, nBuckets), veryEasy: minutes[nBuckets] })),
     weeks: [...new Set(agg.rows.map((r) => r.week))].sort(compareIso),
     workouts: workouts.length,
     hrEstimatedPct: totalSecs > 0 ? Math.round((estimatedSecs / totalSecs) * 100) : 0,
@@ -1329,6 +1352,7 @@ function classifyBikeStep(step, settings) {
   if (pb != null) return { bucket: pb, estimated: false };
   const hz = hrTargetZone(step.hr, settings);
   if (hz != null) return { bucket: hz <= 2 ? 0 : hz === 3 ? 1 : hz === 4 ? 2 : 3, estimated: true };
+  if (step.rpe) return { ...rpeBucket(step.rpe), estimated: true };
   return { bucket: 0, estimated: false }; // étape sans cible (échauffement libre…) : endurance
 }
 
@@ -1346,6 +1370,7 @@ function classifyRunStep(step, settings) {
   if (pb != null) return { bucket: pb, estimated: false };
   const hz = hrTargetZone(step.hr, settings);
   if (hz != null) return { bucket: hz === 1 ? 0 : hz <= 3 ? 1 : hz === 4 ? 2 : 3, estimated: true };
+  if (step.rpe) return { ...rpeBucket(step.rpe), estimated: true };
   return { bucket: 0, estimated: false };
 }
 
@@ -1411,7 +1436,9 @@ function stepsFromDescription(description, isBike) {
     .filter((s) => s.durationMin > 0)
     .map((s) => {
       const targetText = s.lowPct != null ? `${s.lowPct}-${s.highPct}% ${s.zone || ''}` : s.zone;
-      return { step: parseStepTarget(targetText, isBike), secs: s.durationMin * 60 };
+      const step = parseStepTarget(targetText, isBike);
+      const rpe = hasTarget(step) ? null : parseRpe(s.label) || parseRpe(s.zone);
+      return { step: rpe ? { ...step, rpe } : step, secs: s.durationMin * 60 };
     });
 }
 
@@ -1537,6 +1564,7 @@ function stepTargetRange(step, settings, isBike, bucket) {
  * Minutes par zone (EF / zone grise / sub-seuil / VO2) de séances planifiées, avec les mêmes règles
  * que la projection du dashboard. `sessions` : [{ key, type, description, workoutDoc? }] ; le
  * workout_doc d'Intervals.icu est privilégié quand il existe (séance déjà envoyée et non modifiée).
+ * Étapes au RPE : `veryEasy` = minutes à RPE 1 (comprises dans l'EF), `rpeTargets` = RPE demandés par palier.
  * Renvoie { [key]: { sport: 'CAP' | 'Vélo', minutes: [4] } } (séances d'autres sports ou sans
  * étape reconnue : absentes).
  */
@@ -1548,10 +1576,12 @@ function classifyPlannedSessions(profile, sessions) {
     const isBike = BIKE_TYPES.has(key);
     if (!isRun && !isBike) continue;
     const settings = sportSettingsFor(profile, s.type) || sportSettingsFor(profile, isBike ? 'Ride' : 'Run');
-    const steps = s.workoutDoc && Array.isArray(s.workoutDoc.steps) && s.workoutDoc.steps.length
-      ? unrollWorkoutSteps(s.workoutDoc.steps)
-      : stepsFromDescription(s.description, isBike);
+    const steps = plannedSteps(s.workoutDoc, s.description, isBike);
     if (!steps.length) continue;
+    const withRpe = steps.some(({ step }) => step.rpe);
+    const rpeOnly = withRpe && !steps.some(({ step }) => hasTarget(step));
+    const rpeTargets = [[], [], [], [], []]; // 4 paliers + très facile
+    let veryEasyMin = 0;
     const minutes = [0, 0, 0, 0];
     const profileSteps = []; // déroulé de la séance, étapes consécutives de même palier fusionnées
     // CAP : bornes réelles des cibles d'allure précises (par palier) et distance estimée.
@@ -1560,15 +1590,22 @@ function classifyPlannedSessions(profile, sessions) {
     // repérer les intervalles réalisés hors cible dans l'analyse de séance.
     const workTargets = [];
     for (const { step, secs } of steps) {
-      const { bucket } = isBike ? classifyBikeStep(step, settings) : classifyRunStep(step, settings);
+      const { bucket, veryEasy = false } = isBike ? classifyBikeStep(step, settings) : classifyRunStep(step, settings);
+      const rpe = step.rpe ? rpeLabel(step.rpe) : null;
       minutes[bucket] += secs / 60;
+      if (veryEasy) veryEasyMin += secs / 60;
+      if (rpe) {
+        const list = rpeTargets[veryEasy ? 4 : bucket];
+        if (!list.includes(rpe)) list.push(rpe);
+      }
       if (bucket > 0) {
         const r = stepTargetRange(step, settings, isBike, bucket);
-        if (r) workTargets.push({ secs: Math.round(secs), zone: bucket, ...r, hi: r.hi === Infinity ? null : r.hi });
+        if (r) workTargets.push({ secs: Math.round(secs), zone: bucket, ...r, hi: r.hi === Infinity ? null : r.hi, ...(rpe ? { rpe } : {}) });
       }
       let km = null;
-      let target = null;
-      if (run) {
+      let target = rpe;
+      // Au RPE, aucune allure n'est demandée : pas de distance estimée pour la séance.
+      if (run && !withRpe) {
         const est = runStepEstimate(step, settings, bucket);
         target = est.target;
         if (target && !run.targets[bucket].includes(target)) run.targets[bucket].push(target);
@@ -1579,12 +1616,12 @@ function classifyPlannedSessions(profile, sessions) {
         }
       }
       const last = profileSteps[profileSteps.length - 1];
-      if (last && last.zone === bucket) {
+      if (last && last.zone === bucket && last.veryEasy === veryEasy) {
         last.min += secs / 60;
         if (km != null) last.km = (last.km || 0) + km;
         if (target && !last.targets.includes(target)) last.targets.push(target);
       } else {
-        profileSteps.push({ zone: bucket, min: secs / 60, km, targets: target ? [target] : [] });
+        profileSteps.push({ zone: bucket, veryEasy, min: secs / 60, km, targets: target ? [target] : [] });
       }
     }
     const round1 = (v) => Math.round(v * 10) / 10;
@@ -1593,11 +1630,13 @@ function classifyPlannedSessions(profile, sessions) {
       minutes: minutes.map(round1),
       steps: profileSteps.map((p) => ({
         zone: p.zone,
+        ...(p.veryEasy ? { veryEasy: true } : {}),
         min: round1(p.min),
         ...(p.km != null ? { km: Math.round(p.km * 100) / 100 } : {}),
         ...(p.targets.length ? { target: p.targets.join(' · ') } : {}),
       })),
-      ...zoneReference(isBike, settings),
+      ...(rpeOnly ? { ref: null, bounds: RPE_BOUNDS } : zoneReference(isBike, settings)),
+      ...(withRpe ? { veryEasy: round1(veryEasyMin), rpeTargets: rpeTargets.map((t) => (t.length ? t.join(' · ') : null)) } : {}),
       // Bornes demandées par la séance (allure précise : min/km ou % de l'allure seuil), par palier ;
       // null = palier sans cible précise (on garde alors les bornes de la zone).
       ...(run ? { targetBounds: run.targets.map((t) => (t.length ? t.join(' · ') : null)) } : {}),
@@ -1750,7 +1789,7 @@ async function buildRealizedZoneHistory(apiKey, athleteId, startIso, endIso) {
 
 /** Projection FC, tous sports planifiés : cible FC -> zone FC (Z1 / Z2-Z3 / Z4 / Z5-Z7) ; à défaut,
  * cible d'allure (CAP) ou de puissance (vélo) convertie sur le même rang de zone
- * (EF -> Z1, zone grise -> Z2-Z3, seuil -> Z4, VO2 -> Z5-Z7) ; sans cible -> Z1. */
+ * (EF -> Z1, zone grise -> Z2-Z3, seuil -> Z4, VO2 -> Z5-Z7) ; RPE : même rang ; sans cible -> Z1. */
 function buildPlannedHrRows(futureRaw, profile, today, realActivityDates) {
   const workouts = upcomingWorkouts(futureRaw, null, today, realActivityDates);
   return buildPlannedZoneRows(workouts, 4, sportLabelFor, (step, e) => {
@@ -1760,6 +1799,7 @@ function buildPlannedHrRows(futureRaw, profile, today, realActivityDates) {
     if (hz != null) return { bucket: hrZoneGroupIndex(`Z${hz}`), estimated: false };
     const alt = RUN_TRAIL.has(key) ? paceTargetBucket(step, settings) : BIKE_TYPES.has(key) ? powerTargetBucket(step, settings) : null;
     if (alt != null) return { bucket: alt, estimated: true };
+    if (step.rpe) return { bucket: rpeBucket(step.rpe).bucket, estimated: true };
     return { bucket: 0, estimated: false };
   });
 }
@@ -2341,8 +2381,7 @@ module.exports = {
   sportSettingsFor,
   powerBoundsFor,
   paceBoundsFor,
-  unrollWorkoutSteps,
-  stepsFromDescription,
+  plannedSteps,
   classifyBikeStep,
   classifyRunStep,
   runStepEstimate,

@@ -80,8 +80,8 @@ Connecté avec le compte principal, ouvre la page « Comptes » (icône en haut 
 « Gérer » permet d'envoyer un nouveau lien (mot de passe oublié), de suspendre ou de supprimer le compte.
 Une suspension ou un nouveau mot de passe ferme les sessions ouvertes en 15 secondes au plus.
 
-Un coaché ne voit que ses propres données, dans une vue allégée : pas de graphiques dans le calendrier, pas de
-KPI, d'ACWR, de TRIMP ni d'Efficiency Factor dans le dashboard, pas de tests dans l'onglet Athlète. Il peut déplacer ses séances
+Un coaché ne voit que ses propres données. Son dashboard est le même que celui du compte principal ; il n'a pas
+les graphiques du calendrier ni les tests de l'onglet Athlète. Il peut déplacer ses séances
 (glisser-déposer, ou date dans la fiche de la séance) et gérer sa bibliothèque de parcours. Il ne peut
 ni ajouter, modifier ou supprimer une séance, ni changer ses réglages. Ces droits sont contrôlés par
 le serveur (`src/access.js`) : toute action non prévue est refusée.
@@ -207,6 +207,11 @@ fonctionne avec son seul cache local. Une base injoignable ne bloque rien : l'ap
   les pics d'allure ne sont plus comptés dans d'autres zones. Tour = intervalle
   Intervals.icu pour une séance d'intervalles (au moins 2 intervalles WORK), sinon
   chaque kilomètre.
+- Séances au RPE (`src/stepRpe.js`) : une étape sans cible d'allure, de FC ni de puissance, mais avec
+  un RPE dans son texte (« Course RPE 2-3 25m »), prend la couleur de son RPE : 1 vert (« Très
+  facile »), 2-3 EF, 4-5 zone grise, 6-7 sub-seuil, 8-10 VO2. Une plage à cheval sur deux couleurs
+  (1-2, 3-4…) prend la plus facile. Le vert compte dans l'EF partout où il n'est pas affiché. Une
+  séance au RPE réalisée reste classée à l'allure, sans jugement « trop rapide / trop lent ».
 
 ## Onglet Carte (heatmap GPS)
 
