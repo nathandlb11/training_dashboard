@@ -1568,6 +1568,29 @@ function stepTargetRange(step, settings, isBike, bucket) {
 }
 
 /**
+ * Vélo : puissance demandée par une étape quand elle est précise (watts ou % de FTP) :
+ * { label, lo, hi } en watts, { label } seul sans FTP connue ; null pour une zone, une cible FC ou une étape libre.
+ */
+function bikeStepTarget(step, settings, bucket) {
+  const p = step && step.power;
+  if (!p || (p.units !== 'w' && p.units !== '%ftp')) return null;
+  const r = stepTargetRange(step, settings, true, bucket);
+  if (r && !r.approx) return { label: r.label, lo: r.lo, hi: r.hi };
+  const a = Number(p.start != null ? p.start : p.value);
+  const b = Number(p.end != null ? p.end : a);
+  if (!(a > 0) || !(b > 0)) return null;
+  return { label: a === b ? `${a} % FTP` : `${Math.min(a, b)}–${Math.max(a, b)} % FTP` };
+}
+
+/** Puissances demandées dans un palier, en un libellé : la valeur unique, sinon l'étendue (ex. « 127–164 W »). */
+function bikeTargetsLabel(targets) {
+  const labels = [...new Set(targets.map((t) => t.label))];
+  if (labels.length < 2) return labels[0] || null;
+  if (targets.some((t) => t.lo == null)) return labels.join(' · ');
+  return `${Math.round(Math.min(...targets.map((t) => t.lo)))}–${Math.round(Math.max(...targets.map((t) => t.hi)))} W`;
+}
+
+/**
  * Minutes par zone (EF / zone grise / sub-seuil / VO2) de séances planifiées, avec les mêmes règles
  * que la projection du dashboard. `sessions` : [{ key, type, description, workoutDoc? }] ; le
  * workout_doc d'Intervals.icu est privilégié quand il existe (séance déjà envoyée et non modifiée).
@@ -1593,6 +1616,7 @@ function classifyPlannedSessions(profile, sessions) {
     const profileSteps = []; // déroulé de la séance, étapes consécutives de même palier fusionnées
     // CAP : bornes réelles des cibles d'allure précises (par palier) et distance estimée.
     const run = isRun ? { km: [0, 0, 0, 0], targets: [[], [], [], []], hasDistance: false } : null;
+    const bikeTargets = [[], [], [], []]; // vélo : puissances précises demandées, par palier
     // Étapes de travail (au-dessus de l'EF), dans l'ordre, avec leur plage cible : servent à
     // repérer les intervalles réalisés hors cible dans l'analyse de séance.
     const workTargets = [];
@@ -1611,6 +1635,13 @@ function classifyPlannedSessions(profile, sessions) {
       }
       let km = null;
       let target = rpe;
+      if (isBike) {
+        const t = bikeStepTarget(step, settings, bucket);
+        if (t) {
+          target = t.label;
+          bikeTargets[bucket].push(t);
+        }
+      }
       // Au RPE, aucune allure n'est demandée : pas de distance estimée pour la séance.
       if (run && !withRpe) {
         const est = runStepEstimate(step, settings, bucket);
@@ -1644,9 +1675,9 @@ function classifyPlannedSessions(profile, sessions) {
       })),
       ...(rpeOnly ? { ref: null, bounds: RPE_BOUNDS } : zoneReference(isBike, settings)),
       ...(withRpe ? { veryEasy: round1(veryEasyMin), rpeTargets: rpeTargets.map((t) => (t.length ? t.join(' · ') : null)) } : {}),
-      // Bornes demandées par la séance (allure précise : min/km ou % de l'allure seuil), par palier ;
+      // Bornes demandées par la séance (CAP : min/km ou % de l'allure seuil ; vélo : watts ou % de FTP), par palier ;
       // null = palier sans cible précise (on garde alors les bornes de la zone).
-      ...(run ? { targetBounds: run.targets.map((t) => (t.length ? t.join(' · ') : null)) } : {}),
+      targetBounds: run ? run.targets.map((t) => (t.length ? t.join(' · ') : null)) : bikeTargets.map(bikeTargetsLabel),
       ...(run && run.hasDistance ? { km: run.km.map((k) => Math.round(k * 100) / 100) } : {}),
       workTargets: workTargets.map((w) => ({ ...w, lo: Math.round(w.lo * 1000) / 1000, hi: w.hi == null ? null : Math.round(w.hi * 1000) / 1000 })),
     };

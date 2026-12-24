@@ -224,6 +224,9 @@ fonctionne avec son seul cache local. Une base injoignable ne bloque rien : l'ap
   Strava reprend les mêmes distances mais arrondit la durée à la seconde : 1 à 2 s/km d'écart possibles sur
   une répétition de 45 s. Sans fichier FIT, ou si les tours de la montre ne suivent pas la séance prévue,
   les tours restent calculés depuis les données d'Intervals.icu.
+- « Temps par zone » d'une séance prévue : la colonne « Bornes » montre ce que la séance demande (allure
+  en course, watts à vélo ; l'étendue s'il y a plusieurs paliers dans une zone), et les bornes générales
+  de la zone au survol. Sans cible précise, les bornes générales restent affichées.
 - Séances au RPE (`src/stepRpe.js`) : une étape sans cible d'allure, de FC ni de puissance, mais avec
   un RPE dans son texte (« Course RPE 2-3 25m »), prend la couleur de son RPE : 1 vert (« Très
   facile »), 2-3 EF, 4-5 zone grise, 6-7 sub-seuil, 8-10 VO2. Une plage à cheval sur deux couleurs

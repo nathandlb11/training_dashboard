@@ -951,7 +951,7 @@
   const fmtZoneMin = (m) => (m >= 60 ? fmtMinutes(m) : `${Math.round(m)}min`);
   /** Distance estimée d'une étape / d'une zone (CAP, d'après l'allure visée). */
   const fmtEstKm = (km) => `~${km >= 10 ? km.toFixed(1) : km.toFixed(2)} km`;
-  /** Infobulle d'une étape planifiée : zone · durée · cible d'allure demandée · distance estimée. */
+  /** Infobulle d'une étape planifiée : zone · durée · cible demandée (allure ou watts) · distance estimée. */
   const stepTitle = (st, name) => [st.label, name, fmtZoneMin(st.min), st.target, st.km > 0 ? fmtEstKm(st.km) : null].filter(Boolean).join(' · ');
 
   /** Zones à afficher, de la plus facile à la plus dure. `veryEasy` : minutes à RPE 1 (séances au RPE),
@@ -1040,7 +1040,7 @@
     // Distance estimée (CAP planifiée) : seulement dans le tableau d'une séance à venir.
     const withKm = !both && planned && Array.isArray(km) && km.some((k) => k > 0);
     const headers = both ? ['Zone', 'Bornes', 'Prévu', 'Réalisé', 'Écart'] : ['Zone', 'Bornes', 'Durée', '%', ...(withKm ? ['Distance'] : [])];
-    // Bornes : celles demandées par la séance quand une allure précise est visée (la ligne garde la
+    // Bornes : celles demandées par la séance quand une allure ou une puissance précise est visée (la ligne garde la
     // couleur de la zone où tombe le milieu de la cible), sinon celles de la zone.
     const boundsCell = (i) => {
       const rpe = !both && rpeTargets && rpeTargets[i];
@@ -1048,7 +1048,7 @@
       if (rpe) return `<span title="RPE demandé">${escHtml([pace, rpe].filter(Boolean).join(' · '))}</span>`;
       if (i === VERY_EASY) return '<span class="caption">RPE 1</span>';
       const target = targetBounds && targetBounds[i];
-      if (target) return `<span title="${escHtml(`Allure demandée${bounds && bounds[i] ? ` (zone : ${bounds[i]})` : ''}`)}">${escHtml(target)}</span>`;
+      if (target) return `<span title="${escHtml(`Demandé par la séance${bounds && bounds[i] ? ` (zone : ${bounds[i]})` : ''}`)}">${escHtml(target)}</span>`;
       return bounds && bounds[i] ? `<span class="caption">${escHtml(bounds[i])}</span>` : '–';
     };
     const rows = zoneParts(main, both || !planned ? null : veryEasy).map(({ zone: i, name, color, min }) => {
