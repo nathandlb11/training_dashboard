@@ -54,9 +54,9 @@
   /** Vitesse en m/s (champ Intervals.icu `average_speed`) -> allure "min:ss/km". */
   const fmtPaceFromSpeed = (speedMs) => {
     if (!speedMs || !Number.isFinite(speedMs) || speedMs <= 0) return null;
-    const secPerKm = 1000 / speedMs;
+    const secPerKm = Math.round(1000 / speedMs); // arrondi avant découpage : jamais « 4:60 »
     const min = Math.floor(secPerKm / 60);
-    const sec = Math.round(secPerKm % 60);
+    const sec = secPerKm % 60;
     return `${min}:${String(sec).padStart(2, '0')}/km`;
   };
 

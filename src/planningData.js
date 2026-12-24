@@ -1,7 +1,7 @@
 'use strict';
 
-const { orElse, fetchIntervalsEvents, fetchCalendarEvents, fetchWorkoutLibrary, fetchWorkoutFolders, fetchActivity, fetchActivityIntervals, fetchActivityStreams, fetchActivityMessages, fetchAthleteProfile } = require('./intervalsApi');
-const { sanitizeTargets, rebuildLaps, splitByKm, splitLongRestLaps } = require('./lapDetection');
+const { orElse, fetchIntervalsEvents, fetchCalendarEvents, fetchWorkoutLibrary, fetchWorkoutFolders, fetchActivity, fetchActivityIntervals, fetchWatchLaps, fetchActivityStreams, fetchActivityMessages, fetchAthleteProfile } = require('./intervalsApi');
+const { applyWatchLaps, sanitizeTargets, rebuildLaps, splitByKm, splitLongRestLaps } = require('./lapDetection');
 const { prepareActivities, calculatePlanningTargets, effectiveRpeForPlanned } = require('./calculations');
 const { dateOnly, addDaysIso, weekStartMonday, todayIso, compareIso } = require('./dateUtils');
 const { fmtTime } = require('./format');
@@ -304,6 +304,12 @@ async function getActivityIntervals(apiKey, activityId, { athleteId = '0', sport
   let lapsSource = 'intervals';
   const targets = sanitizeTargets(rawTargets);
   const isRun = sportKey === 'Run';
+  // Durée, distance et allure de chaque tour telles que la montre les a enregistrées. Inutile pour une
+  // course sans répétition prévue (un tour par km, calculé plus bas).
+  const runActivity = isRun || (!sportKey && /run/i.test((activity && activity.type) || ''));
+  if (runActivity && (targets.length || !sportKey)) {
+    list = applyWatchLaps(list, await fetchWatchLaps(apiKey, activityId).catch(orElse([])));
+  }
   let streams;
   const getStreams = async () => {
     if (streams === undefined) {

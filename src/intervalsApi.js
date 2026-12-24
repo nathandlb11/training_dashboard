@@ -5,6 +5,7 @@ const axios = require('axios');
 const INTERVALS_API_BASE = 'https://intervals.icu/api/v1';
 
 const sharedCache = require('./sharedCache');
+const { parseFitLaps } = require('./fitLaps');
 
 /** Petit cache mémoire, durée de vie par entrée (ms). Premier niveau, propre à l'instance. */
 class TtlCache {
@@ -54,6 +55,7 @@ const TTL = {
   folders: 1 * HOUR,
   activity: 1 * HOUR,
   activityIntervals: 1 * HOUR,
+  watchLaps: 30 * 24 * HOUR, // le fichier d'origine ne change pas
   activityMessages: 10 * MIN, // une note peut être ajoutée ou corrigée après coup
 };
 // Avec Redis, le cache mémoire reste court : une écriture faite sur une autre instance n'invalide
@@ -132,7 +134,7 @@ function intervalsApiRequest(method, path, apiKey, opts = {}) {
   return p;
 }
 
-async function rawIntervalsApiRequest(method, path, apiKey, { params, data, timeout = 30000 } = {}) {
+async function rawIntervalsApiRequest(method, path, apiKey, { params, data, timeout = 30000, responseType } = {}) {
   if (!apiKey) {
     throw new Error('Clé API Intervals.icu manquante.');
   }
@@ -152,6 +154,7 @@ async function rawIntervalsApiRequest(method, path, apiKey, { params, data, time
         params,
         data,
         timeout,
+        ...(responseType ? { responseType } : {}),
         auth: { username: 'API_KEY', password: apiKey },
         validateStatus: () => true,
       });
@@ -172,7 +175,7 @@ async function rawIntervalsApiRequest(method, path, apiKey, { params, data, time
         typeof response.data === 'string'
           ? response.data.slice(0, 1000)
           : JSON.stringify(response.data).slice(0, 1000);
-      throw new Error(`HTTP ${response.status} — ${detail}`);
+      throw Object.assign(new Error(`HTTP ${response.status} — ${detail}`), { status: response.status });
     }
 
     return response.data ?? null;
@@ -290,6 +293,19 @@ function fetchActivityIntervals(apiKey, activityId) {
   );
 }
 
+/** Tours enregistrés par la montre, lus dans le fichier FIT d'origine (voir fitLaps.js). [] sans
+ * fichier d'origine (activité importée de Strava, saisie à la main) ou s'il n'est pas au format FIT. */
+function fetchWatchLaps(apiKey, activityId) {
+  return cachedRead(apiKey, ['watch-laps', apiKey, activityId], TTL.watchLaps, async () => {
+    try {
+      return parseFitLaps(await intervalsApiRequest('GET', `/activity/${encodeURIComponent(activityId)}/file`, apiKey, { responseType: 'arraybuffer' }));
+    } catch (e) {
+      if (!e.quota && e.status >= 400 && e.status < 500 && e.status !== 429) return [];
+      throw e;
+    }
+  });
+}
+
 /** Activité complète (zones, seuils figés, types de flux disponibles…). */
 function fetchActivity(apiKey, activityId) {
   return cachedRead(apiKey, ['activity', apiKey, activityId], TTL.activity, () =>
@@ -369,6 +385,7 @@ module.exports = {
   fetchAthleteCurve,
   updateSportSettings,
   fetchActivityIntervals,
+  fetchWatchLaps,
   fetchActivityMessages,
   fetchActivityStreams,
   fetchActivityTrack,

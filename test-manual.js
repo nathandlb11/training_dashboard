@@ -59,4 +59,29 @@ console.log('rpeForPlanned Ride:', rpeForPlanned('Ride', 'Sortie'));
 // -------------------- Format --------------------
 console.log(fmtTime(3725), fmtMinutes(95), fmtIntervalsDuration(20.5));
 
+// -------------------- Tours de la montre (FIT) --------------------
+{
+  const { parseFitLaps } = require('./src/fitLaps');
+  const { applyWatchLaps, lapsAroundAnchors } = require('./src/lapDetection');
+  // FIT minimal : définition du message lap (start, elapsed, timer, distance), puis deux tours.
+  const def = Buffer.from([0x40, 0, 0, 19, 0, 4, 2, 4, 0x86, 7, 4, 0x86, 8, 4, 0x86, 9, 4, 0x86]);
+  const lap = (...v) => { const b = Buffer.alloc(17); v.forEach((x, i) => b.writeUInt32LE(x, 1 + 4 * i)); return b; };
+  const body = Buffer.concat([def, lap(1000, 47420, 47420, 20140), lap(1047, 28500, 15790, 4635)]);
+  const head = Buffer.alloc(14);
+  head[0] = 14;
+  head.writeUInt32LE(body.length, 4);
+  head.write('.FIT', 8, 'latin1');
+  const watch = parseFitLaps(Buffer.concat([head, body, Buffer.alloc(2)]));
+  console.assert(watch.length === 2 && watch[0].timerS === 47.42 && watch[1].distanceM === 46.35, 'tours FIT mal lus');
+  console.assert(parseFitLaps(Buffer.from('<gpx></gpx>')).length === 0, 'un GPX ne donne aucun tour');
+  const ivs = [
+    { start_time: 0, end_time: 48, moving_time: 48, distance: 204, average_speed: 4.25, gap: 3.6 },
+    { start_time: 48, end_time: 60, moving_time: 12, distance: 30, average_speed: 2.5 }, // recoupé à la main
+  ];
+  const fixed = applyWatchLaps(ivs, watch);
+  console.assert(fixed[0].distance === 201.4 && Math.round(1000 / fixed[0].average_speed) === 235, 'allure de la montre attendue');
+  console.assert(fixed[1] === ivs[1], 'un tour sans équivalent sur la montre reste tel quel');
+  console.assert(lapsAroundAnchors(fixed, [{ secs: 45, lo: 4.213, hi: 4.298, unit: 'speed' }]), 'une VAP bruitée ne doit pas écarter une répétition');
+}
+
 console.log('\nOK — tous les tests manuels sont passés.');

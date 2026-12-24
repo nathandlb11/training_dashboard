@@ -61,6 +61,26 @@ function intervalsFitTargets(intervals, targets) {
   return true;
 }
 
+const WATCH_LAP_TOLERANCE_S = 3; // écart admis entre les bords d'un tour Intervals.icu et de la montre
+
+/**
+ * Durée, distance et allure des tours d'Intervals.icu remplacées par celles de la montre (voir
+ * fitLaps.js) quand les deux tours ont les mêmes bords. Intervals.icu recalcule ses tours sur un flux
+ * à la seconde, bords décalés : l'allure d'une répétition courte s'écarte de celle de la montre.
+ * Un tour modifié dans Intervals.icu, sans équivalent sur la montre, reste tel quel.
+ */
+function applyWatchLaps(intervals, watchLaps) {
+  if (!Array.isArray(watchLaps) || !watchLaps.length) return intervals;
+  const t0 = watchLaps[0].start;
+  const near = (a, b) => Math.abs(a - b) <= WATCH_LAP_TOLERANCE_S;
+  return intervals.map((iv) => {
+    if (!Number.isFinite(iv.start_time) || !Number.isFinite(iv.end_time)) return iv;
+    const lap = watchLaps.find((l) => near(l.start - t0, iv.start_time) && near(l.start - t0 + (l.elapsedS || l.timerS), iv.end_time));
+    if (!lap || !(lap.distanceM > 0)) return iv;
+    return { ...iv, moving_time: lap.timerS, distance: lap.distanceM, average_speed: lap.distanceM / lap.timerS };
+  });
+}
+
 /** Tours auto de la montre : au moins 2 tours d'un nombre rond de km (±1,5 %). */
 function hasAutoLaps(intervals) {
   const round = (Array.isArray(intervals) ? intervals : []).filter((iv) => {
@@ -238,11 +258,13 @@ function indexAfter(time, start, secs) {
   return j;
 }
 
-/** Le tour `iv` d'Intervals.icu correspond-il à l'étape `t` : durée ±15 %, intensité ±10 % du milieu de la cible. */
+/** Le tour `iv` d'Intervals.icu correspond-il à l'étape `t` : durée ±15 %, intensité ±10 % du milieu de
+ * la cible. CAP : allure ou VAP, l'une des deux suffit (la VAP d'Intervals.icu est bruitée sur une
+ * répétition courte, même à plat ; l'allure seule raterait une répétition en côte). */
 function lapMatchesTarget(iv, t) {
   const ratio = Number(iv.moving_time) / t.secs;
-  const v = t.unit === 'watts' ? Number(iv.average_watts) : Number(iv.gap) > 0 ? Number(iv.gap) : Number(iv.average_speed);
-  return ratio >= 0.85 && ratio <= 1.15 && v > 0 && Math.abs(v / targetMid(t) - 1) <= 0.1;
+  const values = t.unit === 'watts' ? [iv.average_watts] : [iv.average_speed, iv.gap];
+  return ratio >= 0.85 && ratio <= 1.15 && values.some((v) => Number(v) > 0 && Math.abs(Number(v) / targetMid(t) - 1) <= 0.1);
 }
 
 /** Fusionne des tours Intervals.icu consécutifs en un seul (moyennes pondérées par le temps). */
@@ -376,4 +398,4 @@ function splitLongRestLaps(st, laps) {
   return out;
 }
 
-module.exports = { sanitizeTargets, intervalsFitTargets, hasAutoLaps, detectEffortLaps, lapsAroundAnchors, rebuildLaps, splitByKm, splitLongRestLaps };
+module.exports = { applyWatchLaps, sanitizeTargets, intervalsFitTargets, hasAutoLaps, detectEffortLaps, lapsAroundAnchors, rebuildLaps, splitByKm, splitLongRestLaps };

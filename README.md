@@ -219,6 +219,11 @@ fonctionne avec son seul cache local. Une base injoignable ne bloque rien : l'ap
   les pics d'allure ne sont plus comptés dans d'autres zones. Tour = intervalle
   Intervals.icu pour une séance d'intervalles (au moins 2 intervalles WORK), sinon
   chaque kilomètre.
+- Allures des répétitions d'une séance prévue : durée et distance de chaque tour lues dans le fichier FIT
+  d'origine de la montre (`src/fitLaps.js`, une requête de plus par séance, gardée en cache), comme Coros.
+  Strava reprend les mêmes distances mais arrondit la durée à la seconde : 1 à 2 s/km d'écart possibles sur
+  une répétition de 45 s. Sans fichier FIT, ou si les tours de la montre ne suivent pas la séance prévue,
+  les tours restent calculés depuis les données d'Intervals.icu.
 - Séances au RPE (`src/stepRpe.js`) : une étape sans cible d'allure, de FC ni de puissance, mais avec
   un RPE dans son texte (« Course RPE 2-3 25m »), prend la couleur de son RPE : 1 vert (« Très
   facile »), 2-3 EF, 4-5 zone grise, 6-7 sub-seuil, 8-10 VO2. Une plage à cheval sur deux couleurs
